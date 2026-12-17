@@ -1,0 +1,12 @@
+.brand-mark {
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  border-radius: 12px;
+  background: #315efb;
+  color: white;
+  font-weight: 900;
+  letter-spacing: -1px;
+  box-shadow: 0 8px 18px rgba(49, 94, 251, 0.22);
+}

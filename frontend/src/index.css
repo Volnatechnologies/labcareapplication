@@ -1,0 +1,284 @@
+:root {
+  font-family: Inter, "Segoe UI", system-ui, -apple-system, sans-serif;
+  color: #172033;
+  background: #f4f7fb;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  min-width: 320px;
+  min-height: 100vh;
+  margin: 0;
+}
+
+button,
+input {
+  font: inherit;
+}
+
+.brand-mark {
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+  background: #147e78;
+  color: #fff;
+  font-size: 14px;
+  font-weight: 900;
+  letter-spacing: -0.5px;
+}
+
+.nav-group-label {
+  color: #7391a8;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 1.1px;
+  text-transform: uppercase;
+  padding: 14px 12px 6px;
+}
+
+.nav-item {
+  min-height: 42px;
+  border-radius: 7px !important;
+  color: #adc1d2 !important;
+  margin: 2px 0;
+}
+
+.nav-item:hover { background: rgba(255,255,255,.06) !important; color: #fff !important; }
+.nav-item.Mui-selected { background: #147e78 !important; color: #fff !important; box-shadow: 0 6px 16px rgba(0,0,0,.16); }
+.nav-item.Mui-selected:hover { background: #168a83 !important; }
+.nav-item .MuiListItemIcon-root { color: inherit; }
+
+.topbar {
+  background: rgba(255,255,255,.98) !important;
+  color: #172033 !important;
+  border-bottom: 1px solid #e4eaf1;
+  box-shadow: 0 1px 4px rgba(16,42,67,.04) !important;
+}
+
+.collapse-button {
+  width: 34px;
+  height: 34px;
+  border: 1px solid #dfe6ee;
+  color: #617087 !important;
+}
+
+.system-chip {
+  background: #edf7f5 !important;
+  color: #167b75 !important;
+  border: 1px solid #cfe7e4;
+  font-weight: 750;
+}
+
+.app-main {
+  min-width: 0;
+  margin-top: 72px;
+  min-height: calc(100vh - 72px);
+  padding: 24px;
+  overflow-x: hidden;
+}
+
+.metric-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.dashboard-grid {
+  display: grid;
+  grid-template-columns: 1.5fr 1fr 1fr;
+  gap: 12px;
+}
+
+.operations-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0,1fr));
+  gap: 12px;
+}
+
+.metric-card,
+.panel-card,
+.table-card,
+.auth-card {
+  border-color: #e1e7ef !important;
+  border-radius: 8px !important;
+  box-shadow: 0 1px 2px rgba(16,42,67,.03) !important;
+}
+
+.metric-icon {
+  width: 38px;
+  height: 38px;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+}
+
+.tone-blue { background:#edf3ff;color:#315efb; }
+.tone-green { background:#edf8f3;color:#16865a; }
+.tone-amber { background:#fff6e7;color:#b87511; }
+.tone-red { background:#fff0f0;color:#c84d4d; }
+.tone-teal { background:#eaf7f5;color:#167b75; }
+
+.trend-bars {
+  height: 150px;
+  display:flex;
+  align-items:flex-end;
+  gap:5px;
+  margin-top:18px;
+  border-bottom:1px solid #e5ebf2;
+}
+
+.trend-bar {
+  flex:1;
+  min-height:8px;
+  max-width:18px;
+  border-radius:3px 3px 0 0;
+  background:#5aa9a3;
+}
+
+.activity-list > :not(:last-child) { border-bottom:1px solid #eef2f6; }
+
+.empty-state {
+  min-height: 230px;
+  display:flex;
+  flex-direction:column;
+  align-items:center;
+  justify-content:center;
+  padding:28px 16px;
+}
+
+.empty-icon {
+  width:48px;
+  height:48px;
+  display:grid;
+  place-items:center;
+  border-radius:50%;
+  background:#eef5f7;
+  color:#607489;
+}
+
+.enterprise-table th {
+  background:#f8fafc;
+  color:#66758a;
+  font-size:11px;
+  font-weight:800;
+  text-transform:uppercase;
+  letter-spacing:.35px;
+  border-bottom:1px solid #dde5ed;
+  height:44px;
+}
+
+.enterprise-table td {
+  height:52px;
+  border-bottom:1px solid #edf1f5;
+  color:#344157;
+  font-size:13px;
+}
+
+.enterprise-table tr:hover td { background:#fafcfd; }
+
+.sort-button {
+  min-width:0 !important;
+  padding:4px 0 !important;
+  color:#66758a !important;
+  font-size:11px !important;
+  font-weight:800 !important;
+  text-transform:uppercase !important;
+}
+
+.selection-grid {
+  display:grid;
+  grid-template-columns:repeat(2,minmax(0,1fr));
+  gap:8px;
+}
+
+.selection-card { cursor:pointer; border-radius:7px !important; }
+.selection-card.selected { border-color:#147e78; background:#eef8f7; }
+
+.mt-16 { margin-top:16px; }
+.mb-16 { margin-bottom:16px; }
+
+.auth-shell {
+  min-height:100vh;
+  display:grid;
+  grid-template-columns:minmax(360px,42%) 1fr;
+  background:#f4f7fa;
+}
+
+.auth-brand-panel {
+  background:#102a43;
+  color:#fff;
+  padding:44px;
+  display:flex;
+  flex-direction:column;
+  justify-content:space-between;
+}
+
+.auth-brand { display:flex;align-items:center;gap:10px; }
+.auth-form-panel { display:grid;place-items:center;padding:32px; }
+.auth-card { width:100%;max-width:440px;border-radius:10px !important; }
+
+.designer-layout {
+  display:grid;
+  grid-template-columns:210px minmax(360px,1fr) 250px;
+  gap:12px;
+  align-items:start;
+}
+
+.designer-panel {
+  border-radius:8px !important;
+  border-color:#e1e7ef !important;
+  min-height:560px;
+}
+
+.report-canvas {
+  width:210mm;
+  max-width:100%;
+  min-height:297mm;
+  max-height:620px;
+  margin:0 auto;
+  padding:28px;
+  background:#fff;
+  border:1px solid #ccd6e0;
+  box-shadow:0 8px 24px rgba(16,42,67,.12);
+  overflow:hidden;
+}
+
+@media (max-width:1100px) {
+  .metric-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .dashboard-grid { grid-template-columns:1fr 1fr; }
+  .operations-grid { grid-template-columns:1fr 1fr; }
+  .designer-layout { grid-template-columns:180px minmax(320px,1fr) 220px; }
+}
+
+@media (max-width:900px) {
+  .app-main { width:100% !important;margin-left:0 !important;padding:16px; }
+  .auth-shell { grid-template-columns:1fr; }
+  .auth-brand-panel { min-height:220px;padding:28px; }
+  .auth-brand-panel > :last-child { margin-top:32px; }
+  .selection-grid { grid-template-columns:1fr; }
+  .designer-layout { grid-template-columns:1fr; }
+  .report-canvas { min-height:520px; }
+}
+
+@media (max-width:680px) {
+  .metric-grid,.dashboard-grid,.operations-grid { grid-template-columns:1fr; }
+  .app-main { padding:12px; }
+  .system-chip { display:none; }
+  .auth-brand-panel { display:none; }
+}
+
+@media print {
+  .topbar,.MuiDrawer-root,.collapse-button { display:none !important; }
+  .app-main { margin:0 !important;width:100% !important;padding:0 !important; }
+}
