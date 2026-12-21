@@ -10,7 +10,8 @@ class JwtServiceTest {
 
     private final JwtService service = new JwtService(
         "test-secret-that-is-at-least-sixty-four-characters-long-for-hmac-security",
-        30
+        30,
+        "test"
     );
 
     @Test
