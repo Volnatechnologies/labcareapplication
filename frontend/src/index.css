@@ -282,3 +282,59 @@ input {
   .topbar,.MuiDrawer-root,.collapse-button { display:none !important; }
   .app-main { margin:0 !important;width:100% !important;padding:0 !important; }
 }
+
+.print-sheet {
+  max-width: 210mm;
+  margin: 0 auto;
+  padding: 24px 28px;
+  background: #fff;
+  border: 1px solid #d5dfe9;
+  border-radius: 6px;
+  box-shadow: 0 4px 16px rgba(16, 42, 67, 0.08);
+}
+
+.print-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px 14px;
+  padding: 10px 12px;
+  margin-bottom: 14px;
+  border: 1px solid #dde5ed;
+  border-radius: 4px;
+  background: #fafcfd;
+}
+
+.print-results-table th {
+  background: #304a5e !important;
+  color: #fff !important;
+  font-size: 11px !important;
+  font-weight: 800 !important;
+  text-transform: uppercase;
+}
+
+.print-results-table td {
+  border-bottom: 1px solid #e2e8f0;
+  font-size: 12.5px;
+  padding: 7px 10px !important;
+}
+
+.print-flag-high { color: #b42318; font-weight: 800; }
+.print-flag-low { color: #125ca8; font-weight: 800; }
+.print-flag-normal { color: #18794e; font-weight: 700; }
+
+@media (max-width: 900px) {
+  .print-meta-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media print {
+  @page { size: A4 portrait; margin: 10mm; }
+  body { background: #fff !important; }
+  .no-print { display: none !important; }
+  .print-sheet {
+    max-width: 100%;
+    border: none !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+}

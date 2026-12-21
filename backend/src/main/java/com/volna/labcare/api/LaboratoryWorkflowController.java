@@ -61,7 +61,7 @@ public class LaboratoryWorkflowController {
             "SELECT status FROM samples WHERE id = ? AND tenant_id = ?",
             sampleId, principal.tenantId()
         );
-        if (!List.of("PENDING", "COLLECTION_PENDING").contains(sample.get("status"))) {
+        if (!List.of("PENDING", "COLLECTION_PENDING", "AWAITING_COLLECTION").contains(sample.get("status"))) {
             throw new IllegalArgumentException("Only a pending sample can be marked collected");
         }
         int updated = jdbc.update(
