@@ -528,51 +528,247 @@ function App(){return <Routes><Route path="/login" element={<LoginPage/>}/><Rout
 export default App
 
 function ResultsPage() {
-  const queryClient=useQueryClient()
-  const worklist=useQuery({queryKey:['result-worklist'],queryFn:async()=> (await api.get('/results/worklist')).data})
-  const [orderItemId,setOrderItemId]=useState('')
-  const [sampleId,setSampleId]=useState('')
-  const [comment,setComment]=useState('')
-  const [parameterEdits,setParameterEdits]=useState<Record<string,Record<string,string>>>({})
-  const [error,setError]=useState('')
-  const items=useQuery({queryKey:['result-parameters',orderItemId],enabled:!!orderItemId,queryFn:async()=> (await api.get(`/results/order-items/${orderItemId}`)).data})
-  const parameters=((items.data||[]) as any[]).map(parameter=>({
+  const queryClient = useQueryClient()
+  const worklist = useQuery({ queryKey: ['result-worklist'], queryFn: async () => (await api.get('/results/worklist')).data })
+  const [orderItemId, setOrderItemId] = useState('')
+  const [sampleId, setSampleId] = useState('')
+  const [comment, setComment] = useState('')
+  const [search, setSearch] = useState('')
+  const [statusFilter, setStatusFilter] = useState('ALL')
+  const [parameterEdits, setParameterEdits] = useState<Record<string, Record<string, string>>>({})
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+
+  const items = useQuery({
+    queryKey: ['result-parameters', orderItemId],
+    enabled: !!orderItemId,
+    queryFn: async () => (await api.get(`/results/order-items/${orderItemId}`)).data,
+  })
+
+  const worklistRows = (worklist.data || []) as any[]
+  const selected = worklistRows.find((row: any) => row.order_item_id === orderItemId)
+  const selectedResult = selected?.result_id
+  const isAuthorized = selected?.result_status === 'AUTHORIZED'
+  const sampleReady = selected?.sample_status === 'RECEIVED'
+
+  const filteredWorklist = useMemo(() => {
+    const q = search.trim().toLowerCase()
+    return worklistRows.filter((row: any) => {
+      if (row.order_item_id === orderItemId) return true
+      const matchesStatus = statusFilter === 'ALL' || row.result_status === statusFilter
+      const matchesQuery = !q ||
+        String(row.patient_name || '').toLowerCase().includes(q) ||
+        String(row.patient_number || '').toLowerCase().includes(q) ||
+        String(row.order_number || '').toLowerCase().includes(q) ||
+        String(row.test_name || '').toLowerCase().includes(q)
+      return matchesStatus && matchesQuery
+    })
+  }, [worklistRows, statusFilter, search, orderItemId])
+
+  useEffect(() => {
+    const first = ((items.data || []) as any[])[0]
+    if (first?.professional_comment) {
+      setComment(String(first.professional_comment))
+    } else if (selected?.professional_comment) {
+      setComment(String(selected.professional_comment))
+    } else {
+      setComment('')
+    }
+  }, [orderItemId, items.data, selected?.professional_comment])
+
+  const computeAutoFlag = (raw: string, low: unknown, high: unknown) => {
+    if (raw.trim() === '') return ''
+    const num = Number(raw)
+    if (Number.isNaN(num)) return ''
+    const hasLow = low !== null && low !== undefined && low !== ''
+    const hasHigh = high !== null && high !== undefined && high !== ''
+    if (hasLow && num < Number(low)) return 'LOW'
+    if (hasHigh && num > Number(high)) return 'HIGH'
+    if (hasLow || hasHigh) return 'NORMAL'
+    return ''
+  }
+
+  const parameters = ((items.data || []) as any[]).map((parameter: any) => ({
     ...parameter,
-    numericValue:parameterEdits[parameter.id]?.numericValue??parameter.numeric_value??'',
-    textualValue:parameterEdits[parameter.id]?.textualValue??parameter.textual_value??'',
-    flag:parameterEdits[parameter.id]?.flag??parameter.flag??'',
-    remark:parameterEdits[parameter.id]?.remark??parameter.remark??'',
+    numericValue: parameterEdits[parameter.id]?.numericValue ?? (parameter.numeric_value === null || parameter.numeric_value === undefined ? '' : String(parameter.numeric_value)),
+    textualValue: parameterEdits[parameter.id]?.textualValue ?? (parameter.textual_value ?? ''),
+    flag: parameterEdits[parameter.id]?.flag ?? (parameter.flag ?? ''),
+    remark: parameterEdits[parameter.id]?.remark ?? (parameter.remark ?? ''),
   }))
-  const selected=(worklist.data||[]).find((row:any)=>row.order_item_id===orderItemId)
-  const save=useMutation({mutationFn:async(nextStatus:string)=> (await api.post('/results',{orderItemId,sampleId,status:nextStatus,parameters:parameters.map(p=>({parameterId:p.id,numericValue:p.numericValue===''?null:(p.numericValue===null?null:Number(p.numericValue)),textualValue:p.textualValue||null,flag:p.flag||null,remark:p.remark||null})),comment})).data,onSuccess:()=>{setError('');queryClient.invalidateQueries({queryKey:['result-worklist']});queryClient.invalidateQueries({queryKey:['result-parameters',orderItemId]})},onError:(reason:unknown)=>setError((reason as {response?:{data?:{message?:string}}}).response?.data?.message||'Unable to save results')})
-  const review=useMutation({mutationFn:async({id,resultStatus}:{id:string;resultStatus:string})=>(await api.patch(`/results/${id}/review`,{status:resultStatus})).data,onSuccess:()=>queryClient.invalidateQueries({queryKey:['result-worklist']}),onError:()=>setError('Unable to review result. Check that the signed-in role is authorized.')})
-  const authorize=useMutation({mutationFn:async(id:string)=>(await api.patch(`/results/${id}/authorize`)).data,onSuccess:()=>queryClient.invalidateQueries({queryKey:['result-worklist']}),onError:()=>setError('Unable to authorize result. Only approved results can be authorized.')})
-  const selectedResult=selected?.result_id
-  const setValue=(id:string,key:string,value:string)=>setParameterEdits(current=>({...current,[id]:{...current[id],[key]:value}}))
-  return <Box><PageHeader title="Result entry" subtitle="Select an investigation, save drafts and submit for qualified review"/>
-    {error&&<Alert severity="error" sx={{mb:2}}>{error}</Alert>}
+
+  const errMsg = (reason: unknown, fallback: string) =>
+    (reason as { response?: { data?: { message?: string } } }).response?.data?.message || fallback
+
+  const save = useMutation({
+    mutationFn: async (nextStatus: string) => (await api.post('/results', {
+      orderItemId,
+      sampleId,
+      status: nextStatus,
+      parameters: parameters.map((p: any) => ({
+        parameterId: p.id,
+        numericValue: p.numericValue === '' ? null : Number(p.numericValue),
+        textualValue: String(p.textualValue || '').trim() || null,
+        flag: p.flag || null,
+        remark: String(p.remark || '').trim() || null,
+      })),
+      comment,
+    })).data,
+    onSuccess: (_data, nextStatus) => {
+      setError('')
+      setNotice(nextStatus === 'SUBMITTED' ? 'Results submitted for clinical review.' : 'Draft saved.')
+      queryClient.invalidateQueries({ queryKey: ['result-worklist'] })
+      queryClient.invalidateQueries({ queryKey: ['result-parameters', orderItemId] })
+    },
+    onError: (reason: unknown) => {
+      setNotice('')
+      setError(errMsg(reason, 'Unable to save results'))
+    },
+  })
+
+  const review = useMutation({
+    mutationFn: async ({ id, resultStatus }: { id: string; resultStatus: string }) =>
+      (await api.patch(`/results/${id}/review`, { status: resultStatus, comment })).data,
+    onSuccess: (_data, vars) => {
+      setError('')
+      setNotice(vars.resultStatus === 'APPROVED' ? 'Result approved and ready for authorization.' : 'Correction requested from technician.')
+      queryClient.invalidateQueries({ queryKey: ['result-worklist'] })
+      queryClient.invalidateQueries({ queryKey: ['result-parameters', orderItemId] })
+    },
+    onError: (reason: unknown) => {
+      setNotice('')
+      setError(errMsg(reason, 'Unable to review result. Check that the signed-in role is authorized.'))
+    },
+  })
+
+  const authorize = useMutation({
+    mutationFn: async (id: string) => (await api.patch(`/results/${id}/authorize`)).data,
+    onSuccess: () => {
+      setError('')
+      setNotice('Result authorized.')
+      queryClient.invalidateQueries({ queryKey: ['result-worklist'] })
+      queryClient.invalidateQueries({ queryKey: ['result-parameters', orderItemId] })
+      queryClient.invalidateQueries({ queryKey: ['reports-list'] })
+    },
+    onError: (reason: unknown) => {
+      setNotice('')
+      setError(errMsg(reason, 'Unable to authorize result. Only approved results can be authorized.'))
+    },
+  })
+
+  const updateNumeric = (p: any, value: string) => {
+    setParameterEdits((current) => ({
+      ...current,
+      [p.id]: {
+        ...current[p.id],
+        numericValue: value,
+        ...(value !== '' ? { textualValue: '' } : {}),
+        flag: computeAutoFlag(value, p.low_value, p.high_value),
+      },
+    }))
+  }
+
+  const updateTextual = (p: any, value: string) => {
+    setParameterEdits((current) => ({
+      ...current,
+      [p.id]: {
+        ...current[p.id],
+        textualValue: value,
+        ...(value !== '' ? { numericValue: '' } : {}),
+      },
+    }))
+  }
+
+  const setField = (id: string, key: string, value: string) =>
+    setParameterEdits((current) => ({ ...current, [id]: { ...current[id], [key]: value } }))
+
+  return <Box><PageHeader title="Result entry" subtitle="Enter test parameters, auto-flag abnormal values, review and authorize" />
+    {error && <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>}
+    {notice && <Alert severity="success" sx={{ mb: 2 }}>{notice}</Alert>}
     <Card variant="outlined" className="panel-card"><CardContent><Stack spacing={2}>
-      <TextField select size="small" label="Patient / order / test" value={orderItemId} onChange={e=>{const row=(worklist.data||[]).find((x:any)=>x.order_item_id===e.target.value);setOrderItemId(e.target.value);setSampleId(row?.sample_id||'');setParameterEdits({});setError('')}}>
-        {((worklist.data||[]) as any[]).map(row=><MenuItem key={row.order_item_id} value={row.order_item_id}>{row.patient_number} · {row.patient_name} · {row.order_number} · {row.test_name} ({row.result_status})</MenuItem>)}
+      <Stack direction={{ xs: 'column', md: 'row' }} gap={1.5}>
+        <TextField size="small" label="Search patient, order or test" value={search} onChange={(e) => setSearch(e.target.value)} sx={{ flex: 1 }} />
+        <TextField select size="small" label="Filter status" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} sx={{ minWidth: 200 }}>
+          <MenuItem value="ALL">All statuses</MenuItem>
+          <MenuItem value="NOT_STARTED">Not started</MenuItem>
+          <MenuItem value="DRAFT">Draft</MenuItem>
+          <MenuItem value="SUBMITTED">Submitted</MenuItem>
+          <MenuItem value="CORRECTION_REQUESTED">Correction requested</MenuItem>
+          <MenuItem value="APPROVED">Approved</MenuItem>
+          <MenuItem value="AUTHORIZED">Authorized</MenuItem>
+        </TextField>
+      </Stack>
+
+      <TextField select size="small" label="Patient / order / test" value={orderItemId} onChange={(e) => {
+        const row = worklistRows.find((x: any) => x.order_item_id === e.target.value)
+        setOrderItemId(e.target.value)
+        setSampleId(row?.sample_id || '')
+        setParameterEdits({})
+        setError('')
+        setNotice('')
+      }}>
+        {filteredWorklist.map((row: any) => <MenuItem key={row.order_item_id} value={row.order_item_id}>
+          {row.patient_number} · {row.patient_name} · {row.order_number} · {row.test_name} ({row.result_status})
+        </MenuItem>)}
       </TextField>
-      <Alert severity="info">Reference ranges shown here must be professionally approved. Results require a received sample and a reviewer before report authorization.</Alert>
-      <TextField size="small" label="Sample barcode" value={selected?.barcode||''} InputProps={{readOnly:true}}/>
-      {items.isLoading&&orderItemId?<Skeleton height={150}/>:((items.data||[]).length>0&&<Box sx={{overflowX:'auto'}}><Table size="small" className="enterprise-table"><TableHead><TableRow><TableCell>Parameter</TableCell><TableCell>Result value</TableCell><TableCell>Unit</TableCell><TableCell>Approved reference range</TableCell><TableCell>Flag</TableCell><TableCell>Remark</TableCell></TableRow></TableHead><TableBody>{(items.data as any[]).map(p=>{
-        const range=p.textual_range||([p.low_value,p.high_value].filter((v:any)=>v!==null&&v!==undefined).join(' - ')||'Not configured')
-        const current=parameters.find(x=>x.id===p.id)||{}
-        return <TableRow key={p.id}><TableCell>{p.name}</TableCell><TableCell><Stack direction={{xs:'column',md:'row'}} gap={0.5}><TextField size="small" type="number" label="Numeric" value={current.numericValue||''} onChange={e=>setValue(p.id,'numericValue',e.target.value)}/><TextField size="small" label="Text / qualitative" value={current.textualValue||''} onChange={e=>setValue(p.id,'textualValue',e.target.value)}/></Stack></TableCell><TableCell>{p.unit||'-'}</TableCell><TableCell>{range}</TableCell><TableCell><TextField select size="small" value={current.flag||''} onChange={e=>setValue(p.id,'flag',e.target.value)} sx={{minWidth:100}}><MenuItem value="">None</MenuItem><MenuItem value="LOW">Low</MenuItem><MenuItem value="NORMAL">Normal</MenuItem><MenuItem value="HIGH">High</MenuItem><MenuItem value="ABNORMAL">Abnormal</MenuItem></TextField></TableCell><TableCell><TextField size="small" value={current.remark||''} onChange={e=>setValue(p.id,'remark',e.target.value)}/></TableCell></TableRow>
+
+      {selected && <Stack direction="row" gap={1.5} flexWrap="wrap" alignItems="center">
+        <Typography variant="body2" color="text.secondary">Sample: <strong>{selected.barcode || 'Not generated'}</strong> ({selected.specimen_type || '-'})</Typography>
+        <StatusChip value={selected.sample_status || 'NO_SAMPLE'} />
+        <Typography variant="body2" color="text.secondary">Result:</Typography>
+        <StatusChip value={selected.result_status} />
+      </Stack>}
+
+      {selected && !sampleReady && <Alert severity="warning">
+        Sample status is <strong>{selected.sample_status || 'NOT CREATED'}</strong>. You can save a draft, but the sample must be marked <strong>RECEIVED</strong> before submitting for review.
+      </Alert>}
+      {isAuthorized && <Alert severity="success">This result is authorized and locked. Proceed to Laboratory reports to generate or print the report.</Alert>}
+
+      {items.isLoading && orderItemId ? <Skeleton height={150} /> : ((items.data || []).length > 0 && <Box sx={{ overflowX: 'auto' }}><Table size="small" className="enterprise-table"><TableHead><TableRow>
+        <TableCell>Parameter</TableCell>
+        <TableCell>Result value</TableCell>
+        <TableCell>Unit</TableCell>
+        <TableCell>Reference range</TableCell>
+        <TableCell>Flag</TableCell>
+        <TableCell>Remark</TableCell>
+      </TableRow></TableHead><TableBody>{parameters.map((current: any) => {
+        const range = current.textual_range || ([current.low_value, current.high_value].filter((v: any) => v !== null && v !== undefined).join(' - ') || 'Not configured')
+        const flagColor = current.flag === 'HIGH' || current.flag === 'ABNORMAL' ? 'error' : current.flag === 'LOW' ? 'warning' : current.flag === 'NORMAL' ? 'success' : 'default'
+        return <TableRow key={current.id}>
+          <TableCell><Typography variant="body2" fontWeight={700}>{current.name}</Typography></TableCell>
+          <TableCell><Stack direction={{ xs: 'column', md: 'row' }} gap={0.75}>
+            <TextField size="small" type="number" label="Numeric" disabled={isAuthorized} value={current.numericValue} onChange={(e) => updateNumeric(current, e.target.value)} sx={{ width: 120 }} />
+            <TextField size="small" label="Text / qualitative" disabled={isAuthorized} value={current.textualValue} onChange={(e) => updateTextual(current, e.target.value)} sx={{ minWidth: 140 }} />
+          </Stack></TableCell>
+          <TableCell>{current.unit || '-'}</TableCell>
+          <TableCell>{range}</TableCell>
+          <TableCell><Stack direction="row" gap={0.75} alignItems="center">
+            <TextField select size="small" disabled={isAuthorized} value={current.flag} onChange={(e) => setField(current.id, 'flag', e.target.value)} sx={{ minWidth: 110 }}>
+              <MenuItem value="">Auto / None</MenuItem>
+              <MenuItem value="LOW">Low</MenuItem>
+              <MenuItem value="NORMAL">Normal</MenuItem>
+              <MenuItem value="HIGH">High</MenuItem>
+              <MenuItem value="ABNORMAL">Abnormal</MenuItem>
+            </TextField>
+            {current.flag && <Chip size="small" label={current.flag} color={flagColor as any} />}
+          </Stack></TableCell>
+          <TableCell><TextField size="small" disabled={isAuthorized} value={current.remark} onChange={(e) => setField(current.id, 'remark', e.target.value)} placeholder="Optional note" /></TableCell>
+        </TableRow>
       })}</TableBody></Table></Box>)}
-      <TextField size="small" label="Professional comment" multiline minRows={2} value={comment} onChange={e=>setComment(e.target.value)}/>
+
+      <TextField size="small" label="Professional comment" multiline minRows={2} disabled={isAuthorized} value={comment} onChange={(e) => setComment(e.target.value)} placeholder="Observations or clinical interpretation printed on the report" />
+
       <Stack direction="row" gap={1} flexWrap="wrap">
-        <Button variant="outlined" disabled={!orderItemId||!sampleId||save.isPending} onClick={()=>save.mutate('DRAFT')}>Save draft</Button>
-        <Button variant="contained" disabled={!orderItemId||!sampleId||save.isPending} onClick={()=>save.mutate('SUBMITTED')}>Submit for review</Button>
-        {selected?.result_status==='SUBMITTED'&&<Button color="success" disabled={!selectedResult||review.isPending} onClick={()=>review.mutate({id:selectedResult,resultStatus:'APPROVED'})}>Approve result</Button>}
-        {selected?.result_status==='APPROVED'&&<Button color="success" disabled={!selectedResult||authorize.isPending} onClick={()=>authorize.mutate(selectedResult)}>Authorize result</Button>}
+        <Button variant="outlined" disabled={!orderItemId || !sampleId || isAuthorized || save.isPending} onClick={() => save.mutate('DRAFT')}>Save draft</Button>
+        <Button variant="contained" disabled={!orderItemId || !sampleId || !sampleReady || isAuthorized || save.isPending} onClick={() => save.mutate('SUBMITTED')}>Submit for review</Button>
+        {selected?.result_status === 'SUBMITTED' && <>
+          <Button variant="contained" color="success" disabled={!selectedResult || review.isPending} onClick={() => review.mutate({ id: selectedResult, resultStatus: 'APPROVED' })}>Approve result</Button>
+          <Button variant="outlined" color="error" disabled={!selectedResult || review.isPending} onClick={() => review.mutate({ id: selectedResult, resultStatus: 'CORRECTION_REQUESTED' })}>Request correction</Button>
+        </>}
+        {selected?.result_status === 'APPROVED' && <Button variant="contained" color="success" startIcon={<ShieldCheck size={17} />} disabled={!selectedResult || authorize.isPending} onClick={() => authorize.mutate(selectedResult)}>Authorize result</Button>}
       </Stack>
     </Stack></CardContent></Card>
   </Box>
 }
-
 function SampleTrackingPage() {
   const samples=useQuery({queryKey:['samples'],queryFn:async()=> (await api.get('/samples')).data})
   const rows=(samples.data||[]) as any[]
@@ -744,22 +940,244 @@ function DeliveryHistoryPage() {
 }
 
 function ReportsPage() {
-  const orders=useQuery({queryKey:['orders'],queryFn:async()=> (await api.get('/orders')).data})
-  const [orderId,setOrderId]=useState('')
-  const [error,setError]=useState('')
-  const [message,setMessage]=useState('')
-  const generate=useMutation({mutationFn:async()=> (await api.post(`/reports/${orderId}/generate`,null,{responseType:'blob'})).data,onSuccess:(blob:any)=>{const url=URL.createObjectURL(blob);window.open(url,'_blank');setMessage('Authorized PDF report generated.');setError('')},onError:()=>setError('Unable to generate report. Confirm results and authorization status.')})
-  const authorize=useMutation({mutationFn:async()=> (await api.post(`/orders/${orderId}/report/authorize`)).data,onSuccess:()=>setMessage('Report authorization recorded.'),onError:()=>setError('Unable to authorize report.')})
-  return <Box><PageHeader title="Laboratory reports" subtitle="Authorization, PDF preview and report delivery"/>
-    {error&&<Alert severity="error" sx={{mb:2}}>{error}</Alert>}
-    {message&&<Alert severity="success" sx={{mb:2}}>{message}</Alert>}
-    <Card variant="outlined" className="panel-card"><CardContent><Stack spacing={2}><TextField select size="small" label="Test order" value={orderId} onChange={e=>setOrderId(e.target.value)}>{((orders.data||[]) as any[]).map(o=><MenuItem key={o.id} value={o.id}>{o.order_number} - {o.patient_name}</MenuItem>)}</TextField>
-      <Alert severity="warning">Generate reports only after clinical review and qualified professional authorization.</Alert>
-      <Stack direction={{xs:'column',sm:'row'}} gap={1}><Button variant="outlined" disabled={!orderId||authorize.isPending} onClick={()=>authorize.mutate()} startIcon={<ShieldCheck size={17}/>}>Record authorization</Button><Button variant="contained" disabled={!orderId||generate.isPending} onClick={()=>generate.mutate()} startIcon={<FileText size={17}/>}>Generate and preview PDF</Button></Stack>
-    </Stack></CardContent></Card>
+  const queryClient = useQueryClient()
+  const reports = useQuery({ queryKey: ['reports-list'], queryFn: async () => (await api.get('/reports')).data })
+  const [orderId, setOrderId] = useState('')
+  const [search, setSearch] = useState('')
+  const [error, setError] = useState('')
+  const [message, setMessage] = useState('')
+
+  const summary = useQuery({
+    queryKey: ['report-summary', orderId],
+    enabled: !!orderId,
+    queryFn: async () => (await api.get(`/reports/${orderId}/summary`)).data,
+  })
+
+  const rows = (reports.data || []) as any[]
+  const selectedRow = rows.find((r: any) => r.order_id === orderId)
+  const filteredRows = useMemo(() => {
+    const q = search.trim().toLowerCase()
+    if (!q) return rows
+    return rows.filter((r: any) =>
+      String(r.order_number || '').toLowerCase().includes(q) ||
+      String(r.patient_name || '').toLowerCase().includes(q) ||
+      String(r.patient_number || '').toLowerCase().includes(q)
+    )
+  }, [rows, search])
+
+  const errMsg = (reason: unknown, fallback: string) =>
+    (reason as { response?: { data?: { message?: string } } }).response?.data?.message || fallback
+
+  const authorize = useMutation({
+    mutationFn: async () => (await api.post(`/orders/${orderId}/report/authorize`)).data,
+    onSuccess: () => {
+      setError('')
+      setMessage('Report authorization recorded. You can now preview, download, or print the report.')
+      queryClient.invalidateQueries({ queryKey: ['reports-list'] })
+      queryClient.invalidateQueries({ queryKey: ['report-summary', orderId] })
+    },
+    onError: (reason: unknown) => {
+      setMessage('')
+      setError(errMsg(reason, 'Unable to authorize report. Ensure every test result is authorized first.'))
+    },
+  })
+
+  const openPdf = useMutation({
+    mutationFn: async () => (await api.post(`/reports/${orderId}/generate?inline=true`, null, { responseType: 'blob' })).data,
+    onSuccess: (blob: any) => {
+      const url = URL.createObjectURL(new Blob([blob], { type: 'application/pdf' }))
+      window.open(url, '_blank')
+      setMessage('Authorized PDF report generated.')
+      setError('')
+      queryClient.invalidateQueries({ queryKey: ['reports-list'] })
+      queryClient.invalidateQueries({ queryKey: ['report-summary', orderId] })
+    },
+    onError: (reason: unknown) => {
+      setMessage('')
+      setError(errMsg(reason, 'Unable to open PDF. Record report authorization first.'))
+    },
+  })
+
+  const downloadPdf = useMutation({
+    mutationFn: async () => (await api.post(`/reports/${orderId}/generate`, null, { responseType: 'blob' })).data,
+    onSuccess: (blob: any) => {
+      const url = URL.createObjectURL(new Blob([blob], { type: 'application/pdf' }))
+      const link = document.createElement('a')
+      link.href = url
+      link.download = `report-${selectedRow?.order_number || 'labcare'}.pdf`
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+      URL.revokeObjectURL(url)
+      setMessage('Authorized PDF report downloaded.')
+      setError('')
+      queryClient.invalidateQueries({ queryKey: ['reports-list'] })
+      queryClient.invalidateQueries({ queryKey: ['report-summary', orderId] })
+    },
+    onError: (reason: unknown) => {
+      setMessage('')
+      setError(errMsg(reason, 'Unable to download PDF. Record report authorization first.'))
+    },
+  })
+
+  const formatDate = (value: unknown) => {
+    if (!value) return '-'
+    const parsed = new Date(String(value))
+    return Number.isNaN(parsed.getTime()) ? String(value) : parsed.toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' })
+  }
+
+  const calcAge = (dob: unknown) => {
+    if (!dob) return '-'
+    const birth = new Date(String(dob))
+    if (Number.isNaN(birth.getTime())) return '-'
+    const today = new Date()
+    let years = today.getFullYear() - birth.getFullYear()
+    const m = today.getMonth() - birth.getMonth()
+    if (m < 0 || (m === 0 && today.getDate() < birth.getDate())) years--
+    return years >= 0 ? `${years} yrs` : '-'
+  }
+
+  const formatRange = (p: any) => {
+    if (p.textual_range) return String(p.textual_range)
+    if (p.low_value !== null && p.low_value !== undefined && p.high_value !== null && p.high_value !== undefined) {
+      return `${p.low_value} - ${p.high_value}`
+    }
+    if (p.low_value !== null && p.low_value !== undefined) return `>= ${p.low_value}`
+    if (p.high_value !== null && p.high_value !== undefined) return `<= ${p.high_value}`
+    return '-'
+  }
+
+  const detail = summary.data as any
+  const orderMeta = detail?.order
+  const reportMeta = detail?.report
+  const reportParams = (detail?.parameters || []) as any[]
+  const reportRemarks = (detail?.remarks || []) as any[]
+  const allTestsAuthorized = selectedRow ? Number(selectedRow.total_tests) > 0 && Number(selectedRow.authorized_tests) === Number(selectedRow.total_tests) : false
+  const isReportAuthorized = reportMeta?.status === 'AUTHORIZED' || selectedRow?.report_status === 'AUTHORIZED'
+
+  return <Box>
+    <Box className="no-print">
+      <PageHeader title="Laboratory reports" subtitle="Authorization, printable A4 preview and PDF download" />
+      {error && <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>}
+      {message && <Alert severity="success" sx={{ mb: 2 }}>{message}</Alert>}
+
+      <Card variant="outlined" className="table-card mb-16"><CardContent>
+        <Stack direction={{ xs: 'column', sm: 'row' }} justifyContent="space-between" alignItems={{ sm: 'center' }} gap={1.5} mb={2}>
+          <Typography fontWeight={800}>Orders & report readiness</Typography>
+          <TextField size="small" placeholder="Search order or patient..." value={search} onChange={(e) => setSearch(e.target.value)} sx={{ minWidth: 250 }} />
+        </Stack>
+        {reports.isLoading ? <Skeleton height={160} /> : filteredRows.length === 0 ? (
+          <Typography variant="body2" color="text.secondary">No orders found.</Typography>
+        ) : <Box sx={{ overflowX: 'auto' }}><Table size="small" className="enterprise-table"><TableHead><TableRow>
+          <TableCell>Order</TableCell>
+          <TableCell>Patient</TableCell>
+          <TableCell>Tests authorized</TableCell>
+          <TableCell>Report status</TableCell>
+          <TableCell align="right">Action</TableCell>
+        </TableRow></TableHead><TableBody>{filteredRows.map((row: any) => (
+          <TableRow key={row.order_id} selected={row.order_id === orderId} hover onClick={() => { setOrderId(row.order_id); setError(''); setMessage('') }} sx={{ cursor: 'pointer' }}>
+            <TableCell><Typography fontWeight={800} variant="body2">{row.order_number}</Typography></TableCell>
+            <TableCell>{row.patient_name} <Typography component="span" variant="caption" color="text.secondary">({row.patient_number})</Typography></TableCell>
+            <TableCell>{row.authorized_tests} / {row.total_tests}</TableCell>
+            <TableCell><StatusChip value={row.report_status} /></TableCell>
+            <TableCell align="right"><Button size="small" variant={row.order_id === orderId ? 'contained' : 'outlined'} onClick={() => { setOrderId(row.order_id); setError(''); setMessage('') }}>{row.order_id === orderId ? 'Selected' : 'Select'}</Button></TableCell>
+          </TableRow>
+        ))}</TableBody></Table></Box>}
+      </CardContent></Card>
+
+      <Card variant="outlined" className="panel-card mb-16"><CardContent><Stack spacing={2}>
+        <TextField select size="small" label="Test order" value={orderId} onChange={(e) => { setOrderId(e.target.value); setError(''); setMessage('') }}>
+          {rows.map((o: any) => <MenuItem key={o.order_id} value={o.order_id}>{o.order_number} · {o.patient_name} ({o.authorized_tests}/{o.total_tests} authorized · {o.report_status})</MenuItem>)}
+        </TextField>
+        {selectedRow && !allTestsAuthorized && <Alert severity="warning">
+          {selectedRow.authorized_tests} of {selectedRow.total_tests} tests are authorized. Complete Result entry and authorization before releasing the final report.
+        </Alert>}
+        <Stack direction={{ xs: 'column', sm: 'row' }} gap={1} flexWrap="wrap">
+          <Button variant="outlined" disabled={!orderId || !allTestsAuthorized || isReportAuthorized || authorize.isPending} onClick={() => authorize.mutate()} startIcon={<ShieldCheck size={17} />}>
+            {isReportAuthorized ? 'Report authorized' : 'Record authorization'}
+          </Button>
+          <Button variant="contained" disabled={!orderId || !isReportAuthorized || openPdf.isPending} onClick={() => openPdf.mutate()} startIcon={<FileText size={17} />}>
+            Generate and preview PDF
+          </Button>
+          <Button variant="outlined" disabled={!orderId || !isReportAuthorized || downloadPdf.isPending} onClick={() => downloadPdf.mutate()} startIcon={<ClipboardCheck size={17} />}>
+            Download PDF
+          </Button>
+          <Button variant="outlined" disabled={!orderId || !orderMeta} onClick={() => window.print()} startIcon={<Printer size={17} />}>
+            Print report
+          </Button>
+        </Stack>
+      </Stack></CardContent></Card>
+    </Box>
+
+    {orderId && (summary.isLoading ? <Skeleton height={340} /> : orderMeta && <Box className="print-sheet">
+      <Box sx={{ textAlign: 'center', mb: 2 }}>
+        <Typography variant="h5" fontWeight={900} letterSpacing={0.4}>{orderMeta.report_header || orderMeta.laboratory_name || 'Diagnostic Laboratory'}</Typography>
+        <Typography variant="caption" color="text.secondary" display="block">
+          {[orderMeta.laboratory_address || orderMeta.branch_address, orderMeta.laboratory_phone || orderMeta.branch_phone ? `Phone: ${orderMeta.laboratory_phone || orderMeta.branch_phone}` : '', orderMeta.laboratory_email || orderMeta.branch_email ? `Email: ${orderMeta.laboratory_email || orderMeta.branch_email}` : '', orderMeta.registration_number ? `Reg. No.: ${orderMeta.registration_number}` : '', orderMeta.gstin ? `GSTIN: ${orderMeta.gstin}` : ''].filter(Boolean).join(' | ')}
+        </Typography>
+      </Box>
+
+      <Box sx={{ bgcolor: '#167B75', color: '#fff', py: 1, px: 2, textAlign: 'center', fontWeight: 800, letterSpacing: 1, mb: 2 }}>
+        DIAGNOSTIC REPORT {!isReportAuthorized ? '(DRAFT PREVIEW — NOT AUTHORIZED)' : ''}
+      </Box>
+
+      <Box className="print-meta-grid">
+        <Box><Typography variant="caption" color="text.secondary">Patient</Typography><Typography variant="body2" fontWeight={800}>{orderMeta.patient_name || '-'}</Typography></Box>
+        <Box><Typography variant="caption" color="text.secondary">Patient ID</Typography><Typography variant="body2">{orderMeta.patient_number || '-'}</Typography></Box>
+        <Box><Typography variant="caption" color="text.secondary">Sex / Age</Typography><Typography variant="body2">{orderMeta.sex || '-'} / {calcAge(orderMeta.date_of_birth)}</Typography></Box>
+        <Box><Typography variant="caption" color="text.secondary">Phone</Typography><Typography variant="body2">{orderMeta.patient_phone || '-'}</Typography></Box>
+        <Box><Typography variant="caption" color="text.secondary">Referring doctor</Typography><Typography variant="body2">{orderMeta.doctor_name || '-'}{orderMeta.doctor_registration ? ` (${orderMeta.doctor_registration})` : ''}</Typography></Box>
+        <Box><Typography variant="caption" color="text.secondary">Order no.</Typography><Typography variant="body2" fontWeight={800}>{orderMeta.order_number || '-'}</Typography></Box>
+        <Box><Typography variant="caption" color="text.secondary">Sample / Specimen</Typography><Typography variant="body2">{orderMeta.sample_barcode || '-'}{orderMeta.specimen_type ? ` (${orderMeta.specimen_type})` : ''}</Typography></Box>
+        <Box><Typography variant="caption" color="text.secondary">Collected / Received</Typography><Typography variant="body2">{formatDate(orderMeta.collected_at)} / {formatDate(orderMeta.received_at)}</Typography></Box>
+      </Box>
+
+      <Table size="small" className="print-results-table">
+        <TableHead><TableRow>
+          <TableCell>Test / Parameter</TableCell>
+          <TableCell>Result</TableCell>
+          <TableCell>Unit</TableCell>
+          <TableCell>Reference range</TableCell>
+          <TableCell align="center">Flag</TableCell>
+          <TableCell>Remark</TableCell>
+        </TableRow></TableHead>
+        <TableBody>{reportParams.map((p: any, idx: number) => {
+          const val = p.numeric_value !== null && p.numeric_value !== undefined ? String(p.numeric_value) : (p.textual_value || '-')
+          const flag = String(p.flag || '-').toUpperCase()
+          const flagClass = flag === 'HIGH' || flag === 'ABNORMAL' || flag === 'CRITICAL' ? 'print-flag-high' : flag === 'LOW' ? 'print-flag-low' : flag === 'NORMAL' ? 'print-flag-normal' : ''
+          return <TableRow key={`${p.test_name}-${p.parameter_name}-${idx}`}>
+            <TableCell><Typography variant="caption" color="text.secondary" display="block">{p.test_name}</Typography><Typography variant="body2" fontWeight={700}>{p.parameter_name}</Typography></TableCell>
+            <TableCell><span className={flagClass} style={{ fontWeight: 700 }}>{val}</span></TableCell>
+            <TableCell>{p.unit || '-'}</TableCell>
+            <TableCell>{formatRange(p)}</TableCell>
+            <TableCell align="center"><span className={flagClass}>{flag}</span></TableCell>
+            <TableCell>{p.remark || '-'}</TableCell>
+          </TableRow>
+        })}</TableBody>
+      </Table>
+
+      {reportRemarks.length > 0 && <Box sx={{ mt: 2, p: 1.5, bgcolor: '#f7fafc', border: '1px solid #dde5ed', borderRadius: 1 }}>
+        <Typography variant="caption" fontWeight={800} display="block" mb={0.5}>CLINICAL REMARKS</Typography>
+        {reportRemarks.map((r: any, idx: number) => <Typography key={idx} variant="body2"><strong>{r.test_name}:</strong> {r.professional_comment}</Typography>)}
+      </Box>}
+
+      <Typography variant="caption" color="text.secondary" display="block" textAlign="center" mt={3}>*** End of Report ***</Typography>
+
+      <Stack direction="row" justifyContent="space-between" alignItems="flex-end" mt={4} pt={2} sx={{ borderTop: '1px solid #dde5ed' }}>
+        <Box>
+          <Typography variant="caption" color="text.secondary" display="block">Branch: {orderMeta.branch_name || '-'}</Typography>
+          {reportMeta?.verification_code && <Typography variant="caption" color="text.secondary" display="block">Verification: {reportMeta.verification_code}</Typography>}
+        </Box>
+        <Box sx={{ textAlign: 'right' }}>
+          <Typography variant="body2" fontWeight={800}>{orderMeta.report_signatory || 'Authorized laboratory professional'}</Typography>
+          <Typography variant="caption" color="text.secondary" display="block">Authorized on: {formatDate(reportMeta?.authorized_at)}</Typography>
+        </Box>
+      </Stack>
+
+      {orderMeta.report_footer && <Typography variant="caption" color="text.secondary" display="block" textAlign="center" mt={2}>{orderMeta.report_footer}</Typography>}
+    </Box>)}
   </Box>
 }
-
 function InventoryPage() {
   return <DataWorkspace title="Inventory" subtitle="Stock items, reorder levels and laboratory supplies" endpoint="/inventory/items" searchable createLabel="Add inventory item" emptyDescription="No inventory items are configured. Add supplies to track stock and reorder levels." createFields={[
     {name:'sku',label:'SKU'}, {name:'name',label:'Item name'}, {name:'unit',label:'Unit'}, {name:'reorderLevel',label:'Reorder level',type:'number'}

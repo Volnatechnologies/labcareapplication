@@ -20,7 +20,33 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npx playwright install --with-deps chromium
+      - name: Start application stack for E2E tests
+        working-directory: .
+        run: |
+          mkdir -p data
+          chmod 777 data
+          docker compose up -d --build
+          for i in $(seq 1 60); do
+            front=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:3000/ || echo "000")
+            api=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:3000/api/public/register || echo "000")
+            if [ "$front" = "200" ] && [ "$api" != "000" ] && [ "$api" != "502" ] && [ "$api" != "503" ] && [ "$api" != "504" ]; then
+              echo "Stack is ready (frontend=$front, api=$api)"
+              exit 0
+            fi
+            echo "Waiting for stack ($i/60): frontend=$front, api=$api"
+            sleep 2
+          done
+          docker compose logs --tail=100
+          exit 1
       - run: npm run test:e2e
+      - name: Print container logs on failure
+        if: failure()
+        working-directory: .
+        run: docker compose logs --tail=100
+      - name: Stop application stack
+        if: always()
+        working-directory: .
+        run: docker compose down -v
 
   backend:
     runs-on: ubuntu-latest

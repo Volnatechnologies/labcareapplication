@@ -4,6 +4,7 @@ import com.volna.labcare.security.LabCarePrincipal;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import java.math.BigDecimal;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -42,7 +43,9 @@ public class ResultController {
             """
             SELECT tp.id, tp.name, tp.unit, tp.decimal_places, tp.sort_order,
                    rr.low_value, rr.high_value, rr.textual_range,
-                   rp.numeric_value, rp.textual_value, rp.flag, rp.remark
+                   rp.numeric_value, rp.textual_value, rp.flag, rp.remark,
+                   tr.professional_comment,
+                   COALESCE(tr.status, 'NOT_STARTED') AS result_status
             FROM order_items oi
             JOIN tests t ON t.id = oi.test_id
             JOIN test_parameters tp ON tp.test_id = t.id
@@ -77,7 +80,9 @@ public class ResultController {
             """
             SELECT oi.id AS order_item_id, o.id AS order_id, o.order_number,
                    p.full_name AS patient_name, p.patient_number,
-                   t.name AS test_name, s.id AS sample_id, s.barcode, tr.id AS result_id,
+                   t.name AS test_name, s.id AS sample_id, s.barcode,
+                   s.status AS sample_status, s.specimen_type,
+                   tr.id AS result_id, tr.professional_comment,
                    COALESCE(tr.status, 'NOT_STARTED') AS result_status
             FROM order_items oi
             JOIN test_orders o ON o.id = oi.order_id
@@ -85,7 +90,7 @@ public class ResultController {
             JOIN tests t ON t.id = oi.test_id
             LEFT JOIN test_results tr ON tr.order_item_id = oi.id AND tr.tenant_id = o.tenant_id
             LEFT JOIN LATERAL (
-                SELECT sm.id, sm.barcode
+                SELECT sm.id, sm.barcode, sm.status, sm.specimen_type
                 FROM samples sm
                 WHERE sm.order_id = o.id AND sm.tenant_id = o.tenant_id
                 ORDER BY sm.created_at DESC
@@ -138,17 +143,26 @@ public class ResultController {
             if (!suppliedIds.add(parameter.parameterId())) {
                 throw new IllegalArgumentException("A result parameter was supplied more than once");
             }
-            if (parameter.numericValue() != null && parameter.textualValue() != null) {
+            String textual = blankToNull(parameter.textualValue());
+            if (parameter.numericValue() != null && textual != null) {
                 throw new IllegalArgumentException("Enter either a numeric result or a text result, not both");
             }
         }
         if ("SUBMITTED".equals(request.status()) &&
             (expectedParameters.isEmpty() || suppliedIds.size() != expectedParameters.size() ||
                 submittedParameters.stream().anyMatch(parameter ->
-                    parameter.numericValue() == null &&
-                        (parameter.textualValue() == null || parameter.textualValue().isBlank())))) {
+                    parameter.numericValue() == null && blankToNull(parameter.textualValue()) == null))) {
             throw new IllegalArgumentException("Enter a result for every configured test parameter before submission");
         }
+
+        Map<UUID, Map<String, Object>> rangesByParameter = new HashMap<>();
+        for (Map<String, Object> row : parameters(principal, request.orderItemId())) {
+            Object id = row.get("id");
+            if (id instanceof UUID uuid) {
+                rangesByParameter.put(uuid, row);
+            }
+        }
+
         UUID existingId = jdbc.query(
             "SELECT id FROM test_results WHERE tenant_id = ? AND order_item_id = ?",
             rs -> rs.next() ? rs.getObject("id", UUID.class) : null,
@@ -164,7 +178,7 @@ public class ResultController {
                 """,
                 UUID.class,
                 principal.tenantId(), request.orderItemId(), request.sampleId(),
-                request.status(), principal.userId(), request.comment()
+                request.status(), principal.userId(), blankToNull(request.comment())
             );
         } else {
             resultId = existingId;
@@ -181,22 +195,25 @@ public class ResultController {
                 SET sample_id = ?, status = ?, technician_id = ?, professional_comment = ?, updated_at = CURRENT_TIMESTAMP
                 WHERE id = ? AND tenant_id = ?
                 """,
-                request.sampleId(), request.status(), principal.userId(), request.comment(),
+                request.sampleId(), request.status(), principal.userId(), blankToNull(request.comment()),
                 resultId, principal.tenantId()
             );
             jdbc.update("DELETE FROM result_parameters WHERE result_id = ?", resultId);
         }
-        if (request.parameters() != null) {
-            for (ParameterRequest parameter : request.parameters()) {
-                jdbc.update(
-                    """
-                    INSERT INTO result_parameters(result_id, parameter_id, numeric_value, textual_value, flag, remark)
-                    VALUES (?, ?, ?, ?, ?, ?)
-                    """,
-                    resultId, parameter.parameterId(), parameter.numericValue(),
-                    parameter.textualValue(), parameter.flag(), parameter.remark()
-                );
-            }
+        for (ParameterRequest parameter : submittedParameters) {
+            String textual = blankToNull(parameter.textualValue());
+            String manualFlag = blankToNull(parameter.flag());
+            String resolvedFlag = manualFlag != null
+                ? manualFlag.toUpperCase()
+                : computeFlag(parameter.numericValue(), rangesByParameter.get(parameter.parameterId()));
+            jdbc.update(
+                """
+                INSERT INTO result_parameters(result_id, parameter_id, numeric_value, textual_value, flag, remark)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                resultId, parameter.parameterId(), parameter.numericValue(),
+                textual, resolvedFlag, blankToNull(parameter.remark())
+            );
         }
         return Map.of("id", resultId.toString(), "status", request.status());
     }
@@ -224,8 +241,8 @@ public class ResultController {
             throw new IllegalArgumentException("Only submitted results can be reviewed");
         }
         int updated = jdbc.update(
-            "UPDATE test_results SET status = ?, reviewed_by = ?, professional_comment = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND tenant_id = ?",
-            status, principal.userId(), request.get("comment"), resultId, principal.tenantId()
+            "UPDATE test_results SET status = ?, reviewed_by = ?, professional_comment = COALESCE(?, professional_comment), updated_at = CURRENT_TIMESTAMP WHERE id = ? AND tenant_id = ?",
+            status, principal.userId(), blankToNull(request.get("comment")), resultId, principal.tenantId()
         );
         if (updated == 0) throw new jakarta.persistence.EntityNotFoundException("Result not found");
         return Map.of("status", status);
@@ -253,5 +270,30 @@ public class ResultController {
         );
         if (updated == 0) throw new jakarta.persistence.EntityNotFoundException("Result not found");
         return Map.of("status", "AUTHORIZED");
+    }
+
+    private static String blankToNull(String value) {
+        return (value == null || value.isBlank()) ? null : value.trim();
+    }
+
+    private static String computeFlag(BigDecimal numericValue, Map<String, Object> range) {
+        if (numericValue == null || range == null) return null;
+        BigDecimal low = toBigDecimal(range.get("low_value"));
+        BigDecimal high = toBigDecimal(range.get("high_value"));
+        if (low != null && numericValue.compareTo(low) < 0) return "LOW";
+        if (high != null && numericValue.compareTo(high) > 0) return "HIGH";
+        if (low != null || high != null) return "NORMAL";
+        return null;
+    }
+
+    private static BigDecimal toBigDecimal(Object value) {
+        if (value == null) return null;
+        if (value instanceof BigDecimal decimal) return decimal;
+        if (value instanceof Number number) return BigDecimal.valueOf(number.doubleValue());
+        try {
+            return new BigDecimal(String.valueOf(value).trim());
+        } catch (NumberFormatException exception) {
+            return null;
+        }
     }
 }

@@ -139,7 +139,10 @@ test('owner configures a template and completes a demo result-to-PDF workflow', 
   await page.getByRole('button', { name: 'Create order and invoice' }).click()
   const orderRow = page.getByRole('row').filter({ hasText: patientName })
   await expect(orderRow).toBeVisible()
-  await orderRow.getByRole('button', { name: 'Generate sample' }).click()
+  await Promise.all([
+    page.waitForResponse(res => res.url().includes('/samples') && res.request().method() === 'POST' && res.ok()),
+    orderRow.getByRole('button', { name: 'Generate sample' }).click(),
+  ])
 
   await page.goto('/samples')
   const sampleRow = page.getByRole('row').filter({ hasText: /BAR-/ })
@@ -235,7 +238,10 @@ test('owner configures a template and completes a demo result-to-PDF workflow', 
   expect(secondOrder).toBeDefined()
   const secondOrderRow = page.getByRole('row').filter({ hasText: secondOrder!.order_number })
   await expect(secondOrderRow).toBeVisible()
-  await secondOrderRow.getByRole('button', { name: 'Generate sample' }).click()
+  await Promise.all([
+    page.waitForResponse(res => res.url().includes('/samples') && res.request().method() === 'POST' && res.ok()),
+    secondOrderRow.getByRole('button', { name: 'Generate sample' }).click(),
+  ])
 
   await page.goto('/samples')
   const secondBarcode = `BAR-${secondOrder!.id.slice(0, 8).toUpperCase()}`
@@ -243,6 +249,7 @@ test('owner configures a template and completes a demo result-to-PDF workflow', 
   await expect(secondSampleRow.getByRole('button', { name: 'Mark collected' })).toBeVisible()
   await secondSampleRow.getByRole('button', { name: 'Mark collected' }).click()
   await secondSampleRow.getByRole('button', { name: 'Receive in lab' }).click()
+  await expect(secondSampleRow.getByText('RECEIVED')).toBeVisible()
 
   await page.goto('/results')
   await page.getByRole('combobox', { name: 'Patient / order / test' }).click()
