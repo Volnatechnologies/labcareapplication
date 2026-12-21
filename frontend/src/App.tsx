@@ -616,7 +616,6 @@ function ResultsPage() {
     onSuccess: (_data, nextStatus) => {
       setError('')
       setNotice(nextStatus === 'SUBMITTED' ? 'Results submitted for clinical review.' : 'Draft saved.')
-      setParameterEdits({})
       queryClient.invalidateQueries({ queryKey: ['result-worklist'] })
       queryClient.invalidateQueries({ queryKey: ['result-parameters', orderItemId] })
     },
@@ -756,7 +755,7 @@ function ResultsPage() {
         </TableRow>
       })}</TableBody></Table></Box>)}
 
-      <TextField size="small" label="Clinical / professional comment" multiline minRows={2} disabled={isAuthorized} value={comment} onChange={(e) => setComment(e.target.value)} placeholder="Observations or clinical interpretation printed on the report" />
+      <TextField size="small" label="Professional comment" multiline minRows={2} disabled={isAuthorized} value={comment} onChange={(e) => setComment(e.target.value)} placeholder="Observations or clinical interpretation printed on the report" />
 
       <Stack direction="row" gap={1} flexWrap="wrap">
         <Button variant="outlined" disabled={!orderItemId || !sampleId || isAuthorized || save.isPending} onClick={() => save.mutate('DRAFT')}>Save draft</Button>
@@ -988,7 +987,7 @@ function ReportsPage() {
     onSuccess: (blob: any) => {
       const url = URL.createObjectURL(new Blob([blob], { type: 'application/pdf' }))
       window.open(url, '_blank')
-      setMessage('Authorized PDF opened in a new tab.')
+      setMessage('Authorized PDF report generated.')
       setError('')
       queryClient.invalidateQueries({ queryKey: ['reports-list'] })
       queryClient.invalidateQueries({ queryKey: ['report-summary', orderId] })
@@ -1087,7 +1086,7 @@ function ReportsPage() {
       </CardContent></Card>
 
       <Card variant="outlined" className="panel-card mb-16"><CardContent><Stack spacing={2}>
-        <TextField select size="small" label="Selected test order" value={orderId} onChange={(e) => { setOrderId(e.target.value); setError(''); setMessage('') }}>
+        <TextField select size="small" label="Test order" value={orderId} onChange={(e) => { setOrderId(e.target.value); setError(''); setMessage('') }}>
           {rows.map((o: any) => <MenuItem key={o.order_id} value={o.order_id}>{o.order_number} · {o.patient_name} ({o.authorized_tests}/{o.total_tests} authorized · {o.report_status})</MenuItem>)}
         </TextField>
         {selectedRow && !allTestsAuthorized && <Alert severity="warning">
@@ -1098,7 +1097,7 @@ function ReportsPage() {
             {isReportAuthorized ? 'Report authorized' : 'Record authorization'}
           </Button>
           <Button variant="contained" disabled={!orderId || !isReportAuthorized || openPdf.isPending} onClick={() => openPdf.mutate()} startIcon={<FileText size={17} />}>
-            Preview PDF
+            Generate and preview PDF
           </Button>
           <Button variant="outlined" disabled={!orderId || !isReportAuthorized || downloadPdf.isPending} onClick={() => downloadPdf.mutate()} startIcon={<ClipboardCheck size={17} />}>
             Download PDF
