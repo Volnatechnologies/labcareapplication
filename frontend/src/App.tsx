@@ -866,7 +866,7 @@ function ReportsPage() {
       </Stack></CardContent></Card>
     </Box>
 
-    {orderId && (summary.isLoading ? <Skeleton height={340} /> : orderMeta && <Box className="print-sheet" sx={inlinePdfUrl ? { display: 'none', '@media print': { display: 'block' } } : undefined}>
+    {orderId && (summary.isLoading ? <Skeleton height={340} /> : orderMeta && <Box className="print-sheet" sx={!inlinePdfError ? { display: 'none', '@media print': { display: 'block' } } : undefined}>
       <Box sx={{ textAlign: 'center', mb: 2 }}>
         <Typography variant="h5" fontWeight={900} letterSpacing={0.4}>{orderMeta.report_header || orderMeta.laboratory_name || 'Diagnostic Laboratory'}</Typography>
         <Typography variant="caption" color="text.secondary" display="block">
