@@ -46,6 +46,7 @@ interface ThemeStyle {
   showQrCode?: boolean
   showInterpretation?: boolean
   showTechnicianSignatory?: boolean
+  logoDataUrl?: string
 }
 
 interface TemplateRow {
@@ -162,6 +163,27 @@ export function ReportThemeDesigner() {
   const [showQrCode, setShowQrCode] = useState(true)
   const [showInterpretation, setShowInterpretation] = useState(true)
   const [showTechnicianSignatory, setShowTechnicianSignatory] = useState(true)
+  const [logoDataUrl, setLogoDataUrl] = useState('')
+
+  function handleLogoUpload(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0]
+    if (!file) return
+    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
+      setError('Logo must be a PNG, JPG, or WebP image.')
+      return
+    }
+    if (file.size > 512 * 1024) {
+      setError('Logo file must be 500 KB or smaller.')
+      return
+    }
+    setError('')
+    const reader = new FileReader()
+    reader.onload = () => {
+      if (typeof reader.result === 'string') setLogoDataUrl(reader.result)
+    }
+    reader.readAsDataURL(file)
+    e.target.value = ''
+  }
   const [selectedElement, setSelectedElement] = useState('Laboratory information')
   const [notice, setNotice] = useState('')
   const [error, setError] = useState('')
@@ -204,6 +226,7 @@ export function ReportThemeDesigner() {
     showQrCode,
     showInterpretation,
     showTechnicianSignatory,
+    logoDataUrl: logoDataUrl.trim(),
   }
 
   const save = useMutation({
@@ -306,6 +329,7 @@ export function ReportThemeDesigner() {
     setShowQrCode(saved.showQrCode !== false)
     setShowInterpretation(saved.showInterpretation !== false)
     setShowTechnicianSignatory(saved.showTechnicianSignatory !== false)
+    setLogoDataUrl(saved.logoDataUrl || '')
   }
 
   function chooseTemplate(id: string) {
@@ -358,6 +382,7 @@ export function ReportThemeDesigner() {
     setShowQrCode(true)
     setShowInterpretation(true)
     setShowTechnicianSignatory(true)
+    setLogoDataUrl('')
   }
 
   const isMinimal = themeKey === 'minimal_monochrome'
@@ -546,6 +571,14 @@ export function ReportThemeDesigner() {
                   )}
                 </Box>
                 <Box sx={{ flex: 1, textAlign: 'center' }}>
+                  {logoDataUrl && (
+                    <Box
+                      component="img"
+                      src={logoDataUrl}
+                      alt="Laboratory logo"
+                      sx={{ maxHeight: 44, maxWidth: 150, objectFit: 'contain', mb: 0.75, display: 'block', mx: 'auto' }}
+                    />
+                  )}
                   <Typography
                     variant="h6"
                     fontWeight={850}
@@ -769,6 +802,27 @@ export function ReportThemeDesigner() {
                 value={fontSize}
                 onChange={e => setFontSize(e.target.value)}
                 inputProps={{ min: 7, max: 14 }}
+              />
+
+              <Typography variant="caption" fontWeight={700}>Laboratory logo</Typography>
+              <Stack direction="row" gap={1} alignItems="center">
+                <Button component="label" size="small" variant="outlined">
+                  Upload logo
+                  <input type="file" hidden accept="image/png,image/jpeg,image/webp" onChange={handleLogoUpload} />
+                </Button>
+                {logoDataUrl && (
+                  <Button size="small" color="error" onClick={() => setLogoDataUrl('')}>
+                    Remove
+                  </Button>
+                )}
+              </Stack>
+              <TextField
+                size="small"
+                label="Logo URL (optional)"
+                placeholder="https://... or uploaded image"
+                value={logoDataUrl.startsWith('data:') ? '' : logoDataUrl}
+                onChange={e => setLogoDataUrl(e.target.value)}
+                helperText={logoDataUrl.startsWith('data:') ? 'Uploaded image attached (max 500 KB)' : 'PNG, JPG or WebP'}
               />
 
               <Stack direction="row" gap={1}>

@@ -436,17 +436,37 @@ public class ReportController {
         PdfPCell logoCell = new PdfPCell();
         logoCell.setBorder(Rectangle.NO_BORDER);
         logoCell.setVerticalAlignment(Element.ALIGN_MIDDLE);
-        String storedLogo = value(order, "report_logo_url", "");
-        if (!storedLogo.isBlank()) {
-            String expectedPrefix = "tenants/" + tenantId + "/";
-            if (storedLogo.startsWith(expectedPrefix)) {
-                Path logoPath = storageRoot.resolve(storedLogo).normalize();
-                if (logoPath.startsWith(storageRoot) && Files.isRegularFile(logoPath)) {
-                    Image logo = Image.getInstance(Files.readAllBytes(logoPath));
+        String logoSource = style.path("logoDataUrl").asText("").trim();
+        if (logoSource.isBlank()) {
+            logoSource = value(order, "report_logo_url", "").trim();
+        }
+        if (!logoSource.isBlank()) {
+            try {
+                Image logo = null;
+                if (logoSource.startsWith("data:image/") && logoSource.contains(";base64,")) {
+                    String b64 = logoSource.substring(logoSource.indexOf(";base64,") + 8);
+                    byte[] imgBytes = java.util.Base64.getDecoder().decode(b64);
+                    if (imgBytes.length > 0 && imgBytes.length <= 600 * 1024) {
+                        logo = Image.getInstance(imgBytes);
+                    }
+                } else if (logoSource.startsWith("https://") || logoSource.startsWith("http://")) {
+                    logo = Image.getInstance(java.net.URI.create(logoSource).toURL());
+                } else {
+                    String expectedPrefix = "tenants/" + tenantId + "/";
+                    if (logoSource.startsWith(expectedPrefix)) {
+                        Path logoPath = storageRoot.resolve(logoSource).normalize();
+                        if (logoPath.startsWith(storageRoot) && Files.isRegularFile(logoPath)) {
+                            logo = Image.getInstance(Files.readAllBytes(logoPath));
+                        }
+                    }
+                }
+                if (logo != null) {
                     logo.scaleToFit(95, 48);
                     logo.setAlignment(Element.ALIGN_LEFT);
                     logoCell.addElement(logo);
                 }
+            } catch (Exception ignored) {
+                // Keep PDF generation resilient if logo image is invalid or unreachable
             }
         }
         brandTable.addCell(logoCell);
