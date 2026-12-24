@@ -638,6 +638,24 @@ function DeliveryHistoryPage() {
 }
 
 function ReportsPage() {
+  const themeTemplates = useQuery({
+    queryKey: ['report-templates'],
+    queryFn: async () => (await api.get('/administration/report-templates')).data as Array<{ is_default?: boolean; theme_key?: string; template_json?: unknown }>,
+  })
+  const defaultThemeRow = (themeTemplates.data || []).find(t => t.is_default) || (themeTemplates.data || [])[0]
+  const parsedThemeStyle = (() => {
+    let raw: unknown = defaultThemeRow?.template_json
+    if (raw && typeof raw === 'object' && 'value' in (raw as Record<string, unknown>) && typeof (raw as Record<string, unknown>).value === 'string') {
+      raw = (raw as Record<string, unknown>).value
+    }
+    if (typeof raw === 'string') {
+      try { raw = JSON.parse(raw) } catch { raw = {} }
+    }
+    return ((raw as { style?: { accentColor?: string; tableHeaderColor?: string; themeKey?: string } } | null)?.style) || {}
+  })()
+  const previewIsMinimal = (defaultThemeRow?.theme_key || parsedThemeStyle.themeKey) === 'minimal_monochrome'
+  const previewAccent = previewIsMinimal ? '#111827' : (parsedThemeStyle.accentColor || '#167B75')
+  const previewTableHeader = previewIsMinimal ? '#1F2937' : (parsedThemeStyle.tableHeaderColor || '#304A5E')
   const queryClient = useQueryClient()
   const reports = useQuery({ queryKey: ['reports-list'], queryFn: async () => (await api.get('/reports')).data })
   const [orderId, setOrderId] = useState('')
@@ -815,7 +833,7 @@ function ReportsPage() {
         </Typography>
       </Box>
 
-      <Box sx={{ bgcolor: '#167B75', color: '#fff', py: 1, px: 2, textAlign: 'center', fontWeight: 800, letterSpacing: 1, mb: 2 }}>
+      <Box sx={{ bgcolor: previewAccent, color: '#fff', py: 1, px: 2, textAlign: 'center', fontWeight: 800, letterSpacing: 1, mb: 2 }}>
         DIAGNOSTIC REPORT {!isReportAuthorized ? '(DRAFT PREVIEW — NOT AUTHORIZED)' : ''}
       </Box>
 
@@ -831,7 +849,7 @@ function ReportsPage() {
       </Box>
 
       <Table size="small" className="print-results-table">
-        <TableHead><TableRow>
+        <TableHead><TableRow sx={{ '& th': { bgcolor: previewTableHeader, color: '#fff' } }}>
           <TableCell>Test / Parameter</TableCell>
           <TableCell>Result</TableCell>
           <TableCell>Unit</TableCell>

@@ -49,7 +49,7 @@ public class TemplateController {
         ensureBuiltInThemes(principal.tenantId(), principal.userId());
         return jdbc.queryForList(
             """
-            SELECT id, name, department, template_json, version_number, is_default,
+            SELECT id, name, department, template_json::text AS template_json, version_number, is_default,
                    active, theme_key, base_theme_key, is_built_in, created_at, updated_at
             FROM report_templates
             WHERE tenant_id = ? AND active = true

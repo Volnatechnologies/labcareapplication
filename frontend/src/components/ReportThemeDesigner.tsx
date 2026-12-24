@@ -114,7 +114,10 @@ function getErr(reason: unknown, fallback: string): string {
 }
 
 function parseTemplateStyle(row: TemplateRow): ThemeStyle {
-  let config = row.template_json
+  let config: unknown = row.template_json
+  if (config && typeof config === 'object' && 'value' in (config as Record<string, unknown>) && typeof (config as Record<string, unknown>).value === 'string') {
+    config = (config as Record<string, unknown>).value
+  }
   if (typeof config === 'string') {
     try {
       config = JSON.parse(config) as { pageSize?: string; style?: ThemeStyle }
@@ -122,7 +125,8 @@ function parseTemplateStyle(row: TemplateRow): ThemeStyle {
       config = {}
     }
   }
-  return (config && typeof config === 'object' ? config.style : {}) || {}
+  const parsed = config as { style?: ThemeStyle } | null
+  return (parsed && typeof parsed === 'object' ? parsed.style : {}) || {}
 }
 
 export function ReportThemeDesigner() {
