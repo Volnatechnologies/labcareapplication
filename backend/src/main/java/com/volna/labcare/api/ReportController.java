@@ -7,24 +7,39 @@ import com.lowagie.text.Element;
 import com.lowagie.text.Font;
 import com.lowagie.text.FontFactory;
 import com.lowagie.text.Image;
+import com.lowagie.text.PageSize;
 import com.lowagie.text.Paragraph;
 import com.lowagie.text.Phrase;
 import com.lowagie.text.Rectangle;
+import com.lowagie.text.pdf.BaseFont;
+import com.lowagie.text.pdf.ColumnText;
+import com.lowagie.text.pdf.PdfContentByte;
 import com.lowagie.text.pdf.PdfPCell;
 import com.lowagie.text.pdf.PdfPTable;
+import com.lowagie.text.pdf.PdfPageEventHelper;
+import com.lowagie.text.pdf.PdfTemplate;
 import com.lowagie.text.pdf.PdfWriter;
 import com.volna.labcare.security.LabCarePrincipal;
+import jakarta.persistence.EntityNotFoundException;
+import java.awt.Color;
+import java.awt.Graphics2D;
+import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.time.LocalDate;
 import java.time.Period;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import javax.imageio.ImageIO;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
@@ -55,14 +70,95 @@ public class ReportController {
         this.storageRoot = Path.of(storageDirectory).toAbsolutePath().normalize();
     }
 
+    private record ParamRow(
+        String testName,
+        String parameterName,
+        String unit,
+        String resultText,
+        String referenceRange,
+        String flag,
+        String remark
+    ) {}
+
+    private record ResolvedTemplate(
+        UUID id,
+        String name,
+        int versionNumber,
+        String themeKey,
+        JsonNode config
+    ) {}
+
+    private static final class PageFooterEvent extends PdfPageEventHelper {
+        private final String footerNotice;
+        private PdfTemplate totalPages;
+        private BaseFont baseFont;
+
+        PageFooterEvent(String footerNotice) {
+            this.footerNotice = footerNotice;
+        }
+
+        @Override
+        public void onOpenDocument(PdfWriter writer, Document document) {
+            totalPages = writer.getDirectContent().createTemplate(30, 14);
+            try {
+                baseFont = BaseFont.createFont(BaseFont.HELVETICA, BaseFont.CP1252, BaseFont.NOT_EMBEDDED);
+            } catch (Exception ex) {
+                throw new IllegalStateException(ex);
+            }
+        }
+
+        @Override
+        public void onEndPage(PdfWriter writer, Document document) {
+            PdfContentByte cb = writer.getDirectContent();
+            float y = document.bottom() - 14;
+            cb.saveState();
+            cb.setColorStroke(new Color(203, 213, 225));
+            cb.setLineWidth(0.6f);
+            cb.moveTo(document.left(), y + 9);
+            cb.lineTo(document.right(), y + 9);
+            cb.stroke();
+            cb.restoreState();
+
+            Font footerFont = new Font(baseFont, 7.5f, Font.NORMAL, new Color(71, 85, 105));
+            String leftText = (footerNotice == null || footerNotice.isBlank())
+                ? "This is a computer generated report and does not require a physical signature."
+                : footerNotice;
+            ColumnText.showTextAligned(
+                cb, Element.ALIGN_LEFT, new Phrase(leftText, footerFont),
+                document.left(), y - 2, 0
+            );
+
+            String pageText = "Page " + writer.getPageNumber() + " of ";
+            float textWidth = baseFont.getWidthPoint(pageText, 7.5f);
+            float rightX = document.right() - 18;
+            cb.beginText();
+            cb.setFontAndSize(baseFont, 7.5f);
+            cb.setColorFill(new Color(71, 85, 105));
+            cb.setTextMatrix(rightX - textWidth, y - 2);
+            cb.showText(pageText);
+            cb.endText();
+            cb.addTemplate(totalPages, rightX, y - 2);
+        }
+
+        @Override
+        public void onCloseDocument(PdfWriter writer, Document document) {
+            totalPages.beginText();
+            totalPages.setFontAndSize(baseFont, 7.5f);
+            totalPages.setColorFill(new Color(71, 85, 105));
+            totalPages.setTextMatrix(0, 0);
+            totalPages.showText(String.valueOf(writer.getPageNumber() - 1));
+            totalPages.endText();
+        }
+    }
+
     @GetMapping
-    public List<Map<String, Object>> list(@AuthenticationPrincipal LabCarePrincipal principal) {
+    public List<?> list(@AuthenticationPrincipal LabCarePrincipal principal) {
         return jdbc.queryForList(
             """
             SELECT o.id AS order_id, o.order_number, o.status AS order_status, o.created_at,
                    p.full_name AS patient_name, p.patient_number,
                    mr.id AS report_id, COALESCE(mr.status, 'PENDING') AS report_status,
-                   mr.authorized_at, mr.verification_code,
+                   mr.authorized_at, mr.verification_code, mr.template_version,
                    (mr.pdf_data IS NOT NULL) AS pdf_generated,
                    (SELECT COUNT(*) FROM order_items oi WHERE oi.order_id = o.id) AS total_tests,
                    (SELECT COUNT(*) FROM order_items oi
@@ -83,33 +179,78 @@ public class ReportController {
     public Map<String, Object> summary(
         @AuthenticationPrincipal LabCarePrincipal principal,
         @PathVariable UUID orderId
-    ) {
-        Map<String, Object> order = loadOrderMetadata(principal.tenantId(), orderId);
-        Map<String, Object> report = jdbc.query(
+    ) throws Exception {
+        var order = loadOrderMetadata(principal.tenantId(), orderId);
+        var reportRows = jdbc.queryForList(
             """
-            SELECT id, status, authorized_at, verification_code, (pdf_data IS NOT NULL) AS pdf_generated
+            SELECT id, status, authorized_at, verification_code,
+                   template_id, template_version, template_snapshot::text AS template_snapshot,
+                   (pdf_data IS NOT NULL) AS pdf_generated
             FROM medical_reports
             WHERE tenant_id = ? AND order_id = ?
             """,
-            rs -> rs.next()
-                ? Map.of(
-                    "id", rs.getObject("id").toString(),
-                    "status", rs.getString("status"),
-                    "authorized_at", rs.getObject("authorized_at") == null ? "" : String.valueOf(rs.getObject("authorized_at")),
-                    "verification_code", rs.getString("verification_code") == null ? "" : rs.getString("verification_code"),
-                    "pdf_generated", rs.getBoolean("pdf_generated")
-                )
-                : Map.of("status", "PENDING", "pdf_generated", false),
             principal.tenantId(), orderId
         );
-        List<Map<String, Object>> parameters = loadOrderParameters(principal.tenantId(), orderId);
-        List<Map<String, Object>> remarks = loadClinicalRemarks(principal.tenantId(), orderId);
-        return Map.of(
-            "order", order,
-            "report", report,
-            "parameters", parameters,
-            "remarks", remarks
+        Map<String, Object> report = new LinkedHashMap<>();
+        if (reportRows.isEmpty()) {
+            report.put("status", "PENDING");
+            report.put("pdf_generated", false);
+        } else {
+            var row = reportRows.get(0);
+            report.put("id", row.get("id").toString());
+            report.put("status", row.get("status"));
+            report.put("authorized_at", row.get("authorized_at") == null ? "" : String.valueOf(row.get("authorized_at")));
+            report.put("verification_code", row.get("verification_code") == null ? "" : String.valueOf(row.get("verification_code")));
+            report.put("template_version", row.get("template_version"));
+            report.put("pdf_generated", Boolean.TRUE.equals(row.get("pdf_generated")));
+        }
+
+        var parameters = loadOrderParametersRaw(principal.tenantId(), orderId);
+        var remarks = loadClinicalRemarks(principal.tenantId(), orderId);
+        ResolvedTemplate activeTemplate = resolveTemplate(principal.tenantId(), null, null);
+
+        Map<String, Object> response = new LinkedHashMap<>();
+        response.put("order", order);
+        response.put("report", report);
+        response.put("parameters", parameters);
+        response.put("remarks", remarks);
+        response.put("activeTemplate", Map.of(
+            "id", activeTemplate.id() == null ? "" : activeTemplate.id().toString(),
+            "name", activeTemplate.name(),
+            "versionNumber", activeTemplate.versionNumber(),
+            "themeKey", activeTemplate.themeKey(),
+            "configuration", objectMapper.convertValue(activeTemplate.config(), Map.class)
+        ));
+        return response;
+    }
+
+    @GetMapping("/{orderId}/preview-pdf")
+    public ResponseEntity<byte[]> previewPdf(
+        @AuthenticationPrincipal LabCarePrincipal principal,
+        @PathVariable UUID orderId,
+        @RequestParam(required = false) UUID templateId,
+        @RequestParam(required = false) String themeKey,
+        @RequestParam(defaultValue = "true") boolean inline
+    ) throws Exception {
+        var order = loadOrderMetadata(principal.tenantId(), orderId);
+        var reportRows = jdbc.queryForList(
+            "SELECT id, status, authorized_at, verification_code FROM medical_reports WHERE tenant_id = ? AND order_id = ?",
+            principal.tenantId(), orderId
         );
+        boolean isAuthorized = !reportRows.isEmpty() && "AUTHORIZED".equals(reportRows.get(0).get("status"));
+        Object reportId = reportRows.isEmpty() ? orderId : reportRows.get(0).get("id");
+        Object authorizedAt = reportRows.isEmpty() ? null : reportRows.get(0).get("authorized_at");
+        String existingCode = reportRows.isEmpty() || reportRows.get(0).get("verification_code") == null
+            ? "PREVIEW-" + orderId.toString().substring(0, 8).toUpperCase()
+            : String.valueOf(reportRows.get(0).get("verification_code"));
+
+        ResolvedTemplate template = resolveTemplate(principal.tenantId(), templateId, themeKey);
+        byte[] pdf = renderReportPdf(principal.tenantId(), orderId, order, reportId, authorizedAt, existingCode, isAuthorized, template);
+        String disposition = inline ? "inline" : "attachment";
+        return ResponseEntity.ok()
+            .header(HttpHeaders.CONTENT_DISPOSITION, disposition + "; filename=\"preview-" + order.get("order_number") + ".pdf\"")
+            .contentType(MediaType.APPLICATION_PDF)
+            .body(pdf);
     }
 
     @PostMapping("/{orderId}/generate")
@@ -119,10 +260,9 @@ public class ReportController {
         @PathVariable UUID orderId,
         @RequestParam(defaultValue = "false") boolean inline
     ) throws Exception {
-        Map<String, Object> order = loadOrderMetadata(principal.tenantId(), orderId);
-
-        Map<String, Object> report = jdbc.queryForMap(
-            "SELECT id, status, pdf_data, authorized_at FROM medical_reports WHERE tenant_id = ? AND order_id = ?",
+        var order = loadOrderMetadata(principal.tenantId(), orderId);
+        var report = jdbc.queryForMap(
+            "SELECT id, status, pdf_data, authorized_at, verification_code FROM medical_reports WHERE tenant_id = ? AND order_id = ?",
             principal.tenantId(), orderId
         );
         if (!"AUTHORIZED".equals(report.get("status"))) {
@@ -137,6 +277,7 @@ public class ReportController {
                 .contentType(MediaType.APPLICATION_PDF)
                 .body(existingPdf);
         }
+
         Integer incompleteItems = jdbc.queryForObject(
             """
             SELECT COUNT(*) FROM order_items oi
@@ -153,255 +294,41 @@ public class ReportController {
             throw new IllegalStateException("Every test result must be authorized before generating the report");
         }
 
-        Map<String, Object> template = jdbc.query(
-            """
-            SELECT id, name, version_number, template_json
-            FROM report_templates
-            WHERE tenant_id = ? AND active = true AND is_default = true
-            ORDER BY updated_at DESC
-            LIMIT 1
-            """,
-            rs -> rs.next()
-                ? Map.of("id", rs.getObject("id"), "name", rs.getString("name"),
-                    "version_number", rs.getInt("version_number"), "template_json", rs.getString("template_json"))
-                : Map.of(),
-            principal.tenantId()
+        ResolvedTemplate template = resolveTemplate(principal.tenantId(), null, null);
+        String verificationSeed = reportId + "|" + order.get("order_number") + "|" + report.get("authorized_at");
+        String verificationCode = sha256Hex(verificationSeed).substring(0, 24).toUpperCase();
+
+        byte[] pdf = renderReportPdf(
+            principal.tenantId(), orderId, order, reportId,
+            report.get("authorized_at"), verificationCode, true, template
         );
-        JsonNode templateConfig = template.isEmpty()
-            ? objectMapper.createObjectNode()
-            : objectMapper.readTree(String.valueOf(template.get("template_json")));
-        JsonNode style = templateConfig.path("style");
-        java.awt.Color accentColor = parseColor(style.path("accentColor").asText("#167B75"), new java.awt.Color(22, 123, 117));
-        java.awt.Color tableHeaderColor = parseColor(style.path("tableHeaderColor").asText("#304A5E"), new java.awt.Color(48, 74, 94));
-        float baseFontSize = bounded(style.path("fontSize").asDouble(9), 7, 14);
-        float marginTop = mmToPoints(bounded(style.path("marginTopMm").asDouble(12.7), 5, 32));
-        float marginRight = mmToPoints(bounded(style.path("marginRightMm").asDouble(12.7), 5, 32));
-        float marginBottom = mmToPoints(bounded(style.path("marginBottomMm").asDouble(12.7), 5, 32));
-        float marginLeft = mmToPoints(bounded(style.path("marginLeftMm").asDouble(12.7), 5, 32));
-        int patientColumns = style.path("patientColumns").asInt(4) == 2 ? 2 : 4;
-        String fontFamily = switch (style.path("fontFamily").asText("Helvetica")) {
-            case "Times" -> FontFactory.TIMES;
-            case "Courier" -> FontFactory.COURIER;
-            default -> FontFactory.HELVETICA;
-        };
-        String boldFontFamily = switch (fontFamily) {
-            case FontFactory.TIMES -> FontFactory.TIMES_BOLD;
-            case FontFactory.COURIER -> FontFactory.COURIER_BOLD;
-            default -> FontFactory.HELVETICA_BOLD;
-        };
 
-        ByteArrayOutputStream output = new ByteArrayOutputStream();
-        Document document = new Document(com.lowagie.text.PageSize.A4, marginLeft, marginRight, marginTop, marginBottom);
-        PdfWriter.getInstance(document, output);
-        document.open();
+        String finalCode = sha256Hex(pdf).substring(0, 32).toUpperCase();
+        String snapshotJson = objectMapper.writeValueAsString(Map.of(
+            "templateId", template.id() == null ? "" : template.id().toString(),
+            "templateName", template.name(),
+            "templateVersion", template.versionNumber(),
+            "themeKey", template.themeKey(),
+            "templateConfiguration", template.config()
+        ));
 
-        Font labFont = FontFactory.getFont(boldFontFamily, baseFontSize + 7, java.awt.Color.DARK_GRAY);
-        Font metaFont = FontFactory.getFont(fontFamily, Math.max(7f, baseFontSize - 1), java.awt.Color.DARK_GRAY);
-        Font titleFont = FontFactory.getFont(boldFontFamily, baseFontSize + 2, java.awt.Color.WHITE);
-        Font labelFont = FontFactory.getFont(boldFontFamily, Math.max(7f, baseFontSize - 1), java.awt.Color.DARK_GRAY);
-        Font valueFont = FontFactory.getFont(fontFamily, baseFontSize, java.awt.Color.BLACK);
-        Font boldValueFont = FontFactory.getFont(boldFontFamily, baseFontSize, java.awt.Color.BLACK);
-        Font tableHeaderFont = FontFactory.getFont(boldFontFamily, Math.max(7.5f, baseFontSize - 0.5f), java.awt.Color.WHITE);
-        Font highFlagFont = FontFactory.getFont(boldFontFamily, baseFontSize, new java.awt.Color(180, 35, 24));
-        Font lowFlagFont = FontFactory.getFont(boldFontFamily, baseFontSize, new java.awt.Color(18, 92, 168));
-        Font normalFlagFont = FontFactory.getFont(fontFamily, baseFontSize, new java.awt.Color(24, 121, 78));
-
-        String laboratoryName = value(order, "laboratory_name", "Laboratory");
-        String reportHeader = templateConfig.path("style").path("headerText").asText(
-            value(order, "report_header", "")
-        );
-        String storedLogo = value(order, "report_logo_url", "");
-        if (!storedLogo.isBlank()) {
-            String expectedPrefix = "tenants/" + principal.tenantId() + "/";
-            if (!storedLogo.startsWith(expectedPrefix)) {
-                throw new IllegalStateException("Configured laboratory logo path is invalid");
-            }
-            Path logoPath = storageRoot.resolve(storedLogo).normalize();
-            if (!logoPath.startsWith(storageRoot) || !Files.isRegularFile(logoPath)) {
-                throw new IllegalStateException("Configured laboratory logo file is unavailable");
-            }
-            Image logo = Image.getInstance(Files.readAllBytes(logoPath));
-            logo.scaleToFit(120, 55);
-            logo.setAlignment(Element.ALIGN_CENTER);
-            document.add(logo);
-        }
-        Paragraph header = new Paragraph(reportHeader.isBlank() ? laboratoryName : reportHeader, labFont);
-        header.setAlignment(Element.ALIGN_CENTER);
-        document.add(header);
-
-        String laboratoryAddress = value(order, "laboratory_address", value(order, "branch_address", ""));
-        String laboratoryPhone = value(order, "laboratory_phone", value(order, "branch_phone", ""));
-        String laboratoryEmail = value(order, "laboratory_email", value(order, "branch_email", ""));
-        String registration = value(order, "registration_number", "");
-        String gstin = value(order, "gstin", "");
-        Paragraph labMeta = new Paragraph(
-            laboratoryAddress
-                + (laboratoryPhone.isBlank() ? "" : " | Phone: " + laboratoryPhone)
-                + (laboratoryEmail.isBlank() ? "" : " | Email: " + laboratoryEmail)
-                + (registration.isBlank() ? "" : " | Reg. No.: " + registration)
-                + (gstin.isBlank() ? "" : " | GSTIN: " + gstin),
-            metaFont
-        );
-        labMeta.setAlignment(Element.ALIGN_CENTER);
-        labMeta.setSpacingAfter(8);
-        document.add(labMeta);
-
-        String reportTitle = style.path("reportTitle").asText("DIAGNOSTIC REPORT");
-        Paragraph title = new Paragraph(reportTitle, titleFont);
-        title.setAlignment(Element.ALIGN_CENTER);
-        PdfPTable titleBar = new PdfPTable(1);
-        titleBar.setWidthPercentage(100);
-        PdfPCell titleCell = new PdfPCell(title);
-        titleCell.setBackgroundColor(accentColor);
-        titleCell.setBorder(Rectangle.NO_BORDER);
-        titleCell.setPadding(6);
-        titleBar.addCell(titleCell);
-        document.add(titleBar);
-
-        PdfPTable patientTable = new PdfPTable(patientColumns);
-        patientTable.setWidthPercentage(100);
-        patientTable.setSpacingBefore(8);
-        patientTable.setSpacingAfter(10);
-        addInfoCell(patientTable, "Patient", value(order, "patient_name", "-"), labelFont, boldValueFont);
-        addInfoCell(patientTable, "Patient ID", value(order, "patient_number", "-"), labelFont, valueFont);
-        addInfoCell(patientTable, "Sex / Age", value(order, "sex", "-") + " / " + calculateAge(order.get("date_of_birth")), labelFont, valueFont);
-        addInfoCell(patientTable, "Phone", value(order, "patient_phone", "-"), labelFont, valueFont);
-        addInfoCell(patientTable, "Referring doctor", value(order, "doctor_name", "-")
-            + (value(order, "doctor_registration", "").isBlank() ? "" : " (" + value(order, "doctor_registration", "") + ")"),
-            labelFont, valueFont);
-        addInfoCell(patientTable, "Order no.", value(order, "order_number", "-"), labelFont, boldValueFont);
-        addInfoCell(patientTable, "Sample / Specimen",
-            value(order, "sample_barcode", "-")
-                + (value(order, "specimen_type", "").isBlank() ? "" : " (" + value(order, "specimen_type", "") + ")"),
-            labelFont, valueFont);
-        addInfoCell(patientTable, "Collected / Received",
-            formatTimestamp(order.get("collected_at")) + " / " + formatTimestamp(order.get("received_at")),
-            labelFont, valueFont);
-        document.add(patientTable);
-
-        List<Map<String, Object>> parameters = loadOrderParameters(principal.tenantId(), orderId);
-        PdfPTable table = new PdfPTable(6);
-        table.setWidthPercentage(100);
-        table.setWidths(new float[]{3.0f, 1.3f, 1.0f, 2.0f, 1.1f, 2.1f});
-        table.setHeaderRows(1);
-
-        java.awt.Color borderColor = new java.awt.Color(218, 224, 232);
-        java.awt.Color stripeColor = new java.awt.Color(247, 250, 252);
-
-        for (String heading : List.of("Test / Parameter", "Result", "Unit", "Reference range", "Flag", "Remark")) {
-            PdfPCell cell = new PdfPCell(new Phrase(heading, tableHeaderFont));
-            cell.setBackgroundColor(tableHeaderColor);
-            cell.setBorderColor(tableHeaderColor);
-            cell.setPadding(6);
-            table.addCell(cell);
-        }
-
-        int rowIndex = 0;
-        for (Map<String, Object> parameter : parameters) {
-            java.awt.Color rowBg = (rowIndex++ % 2 == 1) ? stripeColor : java.awt.Color.WHITE;
-
-            PdfPCell testCell = new PdfPCell();
-            testCell.setBackgroundColor(rowBg);
-            testCell.setBorderColor(borderColor);
-            testCell.setPadding(5);
-            testCell.addElement(new Paragraph(value(parameter, "test_name", ""), labelFont));
-            testCell.addElement(new Paragraph(value(parameter, "parameter_name", "-"), valueFont));
-            table.addCell(testCell);
-
-            String resultText = parameter.get("numeric_value") != null
-                ? String.valueOf(parameter.get("numeric_value"))
-                : (parameter.get("textual_value") == null ? "-" : String.valueOf(parameter.get("textual_value")));
-            String flagText = parameter.get("flag") == null ? "-" : String.valueOf(parameter.get("flag")).trim().toUpperCase();
-            boolean abnormal = List.of("HIGH", "LOW", "ABNORMAL", "CRITICAL").contains(flagText);
-            Font resultFont = abnormal ? ("LOW".equals(flagText) ? lowFlagFont : highFlagFont) : boldValueFont;
-            Font flagFont = switch (flagText) {
-                case "HIGH", "ABNORMAL", "CRITICAL" -> highFlagFont;
-                case "LOW" -> lowFlagFont;
-                case "NORMAL" -> normalFlagFont;
-                default -> valueFont;
-            };
-
-            table.addCell(styledCell(resultText, resultFont, rowBg, borderColor, Element.ALIGN_LEFT));
-            table.addCell(styledCell(value(parameter, "unit", "-"), valueFont, rowBg, borderColor, Element.ALIGN_LEFT));
-            table.addCell(styledCell(referenceRange(parameter), valueFont, rowBg, borderColor, Element.ALIGN_LEFT));
-            table.addCell(styledCell(flagText, flagFont, rowBg, borderColor, Element.ALIGN_CENTER));
-            table.addCell(styledCell(value(parameter, "remark", "-"), valueFont, rowBg, borderColor, Element.ALIGN_LEFT));
-        }
-        document.add(table);
-
-        List<Map<String, Object>> remarks = loadClinicalRemarks(principal.tenantId(), orderId);
-        if (!remarks.isEmpty()) {
-            PdfPTable remarksBox = new PdfPTable(1);
-            remarksBox.setWidthPercentage(100);
-            remarksBox.setSpacingBefore(10);
-            PdfPCell remarksCell = new PdfPCell();
-            remarksCell.setBackgroundColor(stripeColor);
-            remarksCell.setBorderColor(borderColor);
-            remarksCell.setPadding(7);
-            remarksCell.addElement(new Paragraph("Clinical remarks", labelFont));
-            for (Map<String, Object> item : remarks) {
-                remarksCell.addElement(new Paragraph(
-                    value(item, "test_name", "Observation") + ": " + value(item, "professional_comment", ""),
-                    valueFont
-                ));
-            }
-            remarksBox.addCell(remarksCell);
-            document.add(remarksBox);
-        }
-
-        Paragraph endMarker = new Paragraph("*** End of Report ***", metaFont);
-        endMarker.setAlignment(Element.ALIGN_CENTER);
-        endMarker.setSpacingBefore(14);
-        document.add(endMarker);
-
-        String signatory = value(order, "report_signatory", "");
-        String footer = templateConfig.path("style").path("footerText").asText(
-            value(order, "report_footer", "")
-        );
-        Paragraph signature = new Paragraph(
-            (signatory.isBlank() ? "Authorized laboratory professional" : signatory)
-                + "\nAuthorized on: " + formatTimestamp(report.get("authorized_at")),
-            labelFont
-        );
-        signature.setAlignment(switch (style.path("signatureAlignment").asText("RIGHT")) {
-            case "LEFT" -> Element.ALIGN_LEFT;
-            case "CENTER" -> Element.ALIGN_CENTER;
-            default -> Element.ALIGN_RIGHT;
-        });
-        signature.setSpacingBefore(18);
-        document.add(signature);
-
-        Paragraph reportMetaFooter = new Paragraph(
-            "Report ID: " + reportId + " | Order: " + value(order, "order_number", "-")
-                + " | Branch: " + value(order, "branch_name", "-"),
-            metaFont
-        );
-        reportMetaFooter.setAlignment(Element.ALIGN_CENTER);
-        reportMetaFooter.setSpacingBefore(12);
-        document.add(reportMetaFooter);
-
-        if (!footer.isBlank()) {
-            Paragraph reportFooter = new Paragraph(footer, metaFont);
-            reportFooter.setAlignment(Element.ALIGN_CENTER);
-            reportFooter.setSpacingBefore(6);
-            document.add(reportFooter);
-        }
-        document.close();
-
-        byte[] pdf = output.toByteArray();
-        String verificationCode;
-        try {
-            verificationCode = HexFormat.of().formatHex(
-                MessageDigest.getInstance("SHA-256").digest(pdf)
-            ).substring(0, 32).toUpperCase();
-        } catch (Exception exception) {
-            throw new IllegalStateException("Unable to create report verification code", exception);
-        }
         jdbc.update(
-            "UPDATE medical_reports SET pdf_object_key = ?, pdf_data = ?, verification_code = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND tenant_id = ? AND status = 'AUTHORIZED' AND pdf_data IS NULL",
-            "reports/" + reportId + "/v1.pdf", pdf, verificationCode, reportId,
-            principal.tenantId()
+            """
+            UPDATE medical_reports
+            SET pdf_object_key = ?,
+                pdf_data = ?,
+                verification_code = ?,
+                template_id = ?,
+                template_version = ?,
+                template_snapshot = CAST(? AS jsonb),
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = ? AND tenant_id = ? AND status = 'AUTHORIZED' AND pdf_data IS NULL
+            """,
+            "reports/" + reportId + "/v1.pdf", pdf, finalCode,
+            template.id(), template.versionNumber(), snapshotJson,
+            reportId, principal.tenantId()
         );
+
         Integer nextVersion = jdbc.queryForObject(
             "SELECT COALESCE(MAX(version_number), 0) + 1 FROM report_versions WHERE report_id = ?",
             Integer.class, reportId
@@ -414,19 +341,513 @@ public class ReportController {
             """,
             principal.tenantId(), reportId, nextVersion,
             "reports/" + reportId + "/v" + nextVersion + ".pdf",
-            objectMapper.writeValueAsString(Map.of(
-                "templateId", template.getOrDefault("id", ""),
-                "templateName", template.getOrDefault("name", "Default"),
-                "templateVersion", template.getOrDefault("version_number", 0),
-                "templateConfiguration", templateConfig
-            )),
-            principal.userId()
+            snapshotJson, principal.userId()
         );
 
         return ResponseEntity.ok()
             .header(HttpHeaders.CONTENT_DISPOSITION, disposition + "; filename=\"report-" + order.get("order_number") + ".pdf\"")
             .contentType(MediaType.APPLICATION_PDF)
             .body(pdf);
+    }
+
+    private byte[] renderReportPdf(
+        UUID tenantId,
+        UUID orderId,
+        Map<String, Object> order,
+        Object reportId,
+        Object authorizedAt,
+        String verificationCode,
+        boolean isAuthorized,
+        ResolvedTemplate template
+    ) throws Exception {
+        JsonNode config = template.config();
+        JsonNode style = config.path("style");
+        String themeKey = style.path("themeKey").asText(template.themeKey()).toLowerCase(Locale.ROOT);
+        boolean isMinimal = "minimal_monochrome".equals(themeKey);
+
+        Color accentColor = parseColor(style.path("accentColor").asText("#167B75"), new Color(22, 123, 117));
+        Color tableHeaderColor = parseColor(style.path("tableHeaderColor").asText("#0F766E"), new Color(15, 118, 110));
+        Color softTint = isMinimal
+            ? Color.WHITE
+            : ("diagnostic_blue".equals(themeKey)
+                ? new Color(239, 246, 255)
+                : ("classic_clinical".equals(themeKey) ? new Color(241, 245, 249) : new Color(230, 244, 243)));
+
+        float baseFontSize = bounded(style.path("fontSize").asDouble(9.5), 7, 14);
+        float marginTop = mmToPoints(bounded(style.path("marginTopMm").asDouble(12.7), 5, 32));
+        float marginRight = mmToPoints(bounded(style.path("marginRightMm").asDouble(12.7), 5, 32));
+        float marginBottom = mmToPoints(bounded(style.path("marginBottomMm").asDouble(16.0), 10, 32));
+        float marginLeft = mmToPoints(bounded(style.path("marginLeftMm").asDouble(12.7), 5, 32));
+        int patientColumns = style.path("patientColumns").asInt(2) == 4 ? 4 : 2;
+        boolean showRemarkColumn = style.path("showRemarkColumn").asBoolean(true);
+        boolean showQrCode = style.path("showQrCode").asBoolean(true);
+        boolean showInterpretation = style.path("showInterpretation").asBoolean(true);
+        boolean showTechnicianSignatory = style.path("showTechnicianSignatory").asBoolean(true);
+
+        String fontFamily = switch (style.path("fontFamily").asText("Helvetica")) {
+            case "Times" -> FontFactory.TIMES;
+            case "Courier" -> FontFactory.COURIER;
+            default -> FontFactory.HELVETICA;
+        };
+        String boldFontFamily = switch (fontFamily) {
+            case FontFactory.TIMES -> FontFactory.TIMES_BOLD;
+            case FontFactory.COURIER -> FontFactory.COURIER_BOLD;
+            default -> FontFactory.HELVETICA_BOLD;
+        };
+        String italicFontFamily = switch (fontFamily) {
+            case FontFactory.TIMES -> FontFactory.TIMES_ITALIC;
+            case FontFactory.COURIER -> FontFactory.COURIER_OBLIQUE;
+            default -> FontFactory.HELVETICA_OBLIQUE;
+        };
+
+        String footerText = style.path("footerText").asText(value(order, "report_footer", ""));
+
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        Document document = new Document(PageSize.A4, marginLeft, marginRight, marginTop, marginBottom);
+        PdfWriter writer = PdfWriter.getInstance(document, output);
+        writer.setPageEvent(new PageFooterEvent(footerText));
+        document.open();
+
+        Font labFont = FontFactory.getFont(boldFontFamily, baseFontSize + 6.5f, isMinimal ? Color.BLACK : accentColor);
+        Font subFont = FontFactory.getFont(fontFamily, Math.max(7.5f, baseFontSize - 0.5f), new Color(51, 65, 85));
+        Font metaFont = FontFactory.getFont(fontFamily, Math.max(7f, baseFontSize - 1.2f), new Color(71, 85, 105));
+        Font italicNoteFont = FontFactory.getFont(italicFontFamily, Math.max(7.5f, baseFontSize - 1f), new Color(51, 65, 85));
+        Font bannerFont = FontFactory.getFont(boldFontFamily, baseFontSize + 2f, isMinimal ? Color.BLACK : Color.WHITE);
+        Font panelBannerFont = FontFactory.getFont(boldFontFamily, baseFontSize + 0.5f, isMinimal ? Color.BLACK : Color.WHITE);
+        Font labelFont = FontFactory.getFont(boldFontFamily, Math.max(7.5f, baseFontSize - 0.8f), new Color(30, 41, 59));
+        Font valueFont = FontFactory.getFont(fontFamily, baseFontSize, Color.BLACK);
+        Font boldValueFont = FontFactory.getFont(boldFontFamily, baseFontSize, Color.BLACK);
+        Font tableHeaderFont = FontFactory.getFont(boldFontFamily, Math.max(7.5f, baseFontSize - 0.5f), isMinimal ? Color.BLACK : Color.WHITE);
+        Font highFlagFont = FontFactory.getFont(boldFontFamily, baseFontSize, new Color(180, 35, 24));
+        Font lowFlagFont = FontFactory.getFont(boldFontFamily, baseFontSize, new Color(18, 92, 168));
+        Font normalFlagFont = FontFactory.getFont(fontFamily, baseFontSize, new Color(24, 121, 78));
+
+        // 1. Header branding table (logo + lab title/subtitle + accreditation badge)
+        String laboratoryName = value(order, "laboratory_name", "Laboratory");
+        String reportHeader = style.path("headerText").asText(value(order, "report_header", ""));
+        String displayLabName = reportHeader.isBlank() ? laboratoryName : reportHeader;
+        String reportSubtitle = style.path("reportSubtitle").asText("Advanced Pathology & Clinical Laboratory");
+        String accreditation = style.path("accreditationText").asText("");
+
+        PdfPTable brandTable = new PdfPTable(3);
+        brandTable.setWidthPercentage(100);
+        brandTable.setWidths(new float[]{1.4f, 4.4f, 1.4f});
+
+        PdfPCell logoCell = new PdfPCell();
+        logoCell.setBorder(Rectangle.NO_BORDER);
+        logoCell.setVerticalAlignment(Element.ALIGN_MIDDLE);
+        String storedLogo = value(order, "report_logo_url", "");
+        if (!storedLogo.isBlank()) {
+            String expectedPrefix = "tenants/" + tenantId + "/";
+            if (storedLogo.startsWith(expectedPrefix)) {
+                Path logoPath = storageRoot.resolve(storedLogo).normalize();
+                if (logoPath.startsWith(storageRoot) && Files.isRegularFile(logoPath)) {
+                    Image logo = Image.getInstance(Files.readAllBytes(logoPath));
+                    logo.scaleToFit(95, 48);
+                    logo.setAlignment(Element.ALIGN_LEFT);
+                    logoCell.addElement(logo);
+                }
+            }
+        }
+        brandTable.addCell(logoCell);
+
+        PdfPCell titleCenterCell = new PdfPCell();
+        titleCenterCell.setBorder(Rectangle.NO_BORDER);
+        titleCenterCell.setVerticalAlignment(Element.ALIGN_MIDDLE);
+        Paragraph labTitleP = new Paragraph(displayLabName, labFont);
+        labTitleP.setAlignment(Element.ALIGN_CENTER);
+        titleCenterCell.addElement(labTitleP);
+        if (!reportSubtitle.isBlank()) {
+            Paragraph subP = new Paragraph(reportSubtitle, subFont);
+            subP.setAlignment(Element.ALIGN_CENTER);
+            titleCenterCell.addElement(subP);
+        }
+        brandTable.addCell(titleCenterCell);
+
+        PdfPCell badgeCell = new PdfPCell();
+        badgeCell.setBorder(Rectangle.NO_BORDER);
+        badgeCell.setVerticalAlignment(Element.ALIGN_MIDDLE);
+        badgeCell.setHorizontalAlignment(Element.ALIGN_RIGHT);
+        if (!accreditation.isBlank()) {
+            Paragraph accP = new Paragraph(accreditation, labelFont);
+            accP.setAlignment(Element.ALIGN_RIGHT);
+            badgeCell.addElement(accP);
+        }
+        brandTable.addCell(badgeCell);
+        document.add(brandTable);
+
+        String laboratoryAddress = value(order, "laboratory_address", value(order, "branch_address", ""));
+        String laboratoryPhone = value(order, "laboratory_phone", value(order, "branch_phone", ""));
+        String laboratoryEmail = value(order, "laboratory_email", value(order, "branch_email", ""));
+        String registration = value(order, "registration_number", "");
+        String gstin = value(order, "gstin", "");
+        Paragraph contactBar = new Paragraph(
+            joinNonBlank("  |  ", List.of(
+                laboratoryAddress,
+                laboratoryPhone.isBlank() ? "" : "Ph: " + laboratoryPhone,
+                laboratoryEmail.isBlank() ? "" : "Email: " + laboratoryEmail,
+                registration.isBlank() ? "" : "Reg: " + registration,
+                gstin.isBlank() ? "" : "GSTIN: " + gstin
+            )),
+            metaFont
+        );
+        contactBar.setAlignment(Element.ALIGN_CENTER);
+        contactBar.setSpacingBefore(3);
+        contactBar.setSpacingAfter(6);
+        document.add(contactBar);
+
+        // 2. Report title banner
+        String reportTitle = style.path("reportTitle").asText("LABORATORY REPORT");
+        if (!isAuthorized) {
+            reportTitle = reportTitle + " (DRAFT PREVIEW - NOT AUTHORIZED)";
+        }
+        PdfPTable bannerTable = new PdfPTable(1);
+        bannerTable.setWidthPercentage(100);
+        PdfPCell bannerCell = new PdfPCell(new Phrase(reportTitle, bannerFont));
+        bannerCell.setHorizontalAlignment(Element.ALIGN_CENTER);
+        bannerCell.setPadding(6);
+        if (isMinimal) {
+            bannerCell.setBackgroundColor(Color.WHITE);
+            bannerCell.setBorder(Rectangle.TOP | Rectangle.BOTTOM);
+            bannerCell.setBorderWidth(1.2f);
+            bannerCell.setBorderColor(Color.BLACK);
+        } else {
+            bannerCell.setBackgroundColor(accentColor);
+            bannerCell.setBorder(Rectangle.NO_BORDER);
+        }
+        bannerTable.addCell(bannerCell);
+        document.add(bannerTable);
+
+        // 3. Patient & Sample Metadata Card
+        Color borderColor = new Color(203, 213, 225);
+        PdfPTable patientTable = new PdfPTable(patientColumns);
+        patientTable.setWidthPercentage(100);
+        patientTable.setSpacingBefore(8);
+        patientTable.setSpacingAfter(10);
+
+        String doctorDisplay = value(order, "doctor_name", "-")
+            + (value(order, "doctor_registration", "").isBlank() ? "" : " (" + value(order, "doctor_registration", "") + ")");
+        String ageSex = calculateAge(order.get("date_of_birth")) + " / " + value(order, "sex", "-");
+
+        if (patientColumns == 2) {
+            addKeyValueRow(patientTable, "Patient Name", value(order, "patient_name", "-"),
+                "Report / Order No.", value(order, "order_number", "-"), labelFont, boldValueFont, borderColor);
+            addKeyValueRow(patientTable, "Age / Sex", ageSex,
+                "Sample ID", value(order, "sample_barcode", "-"), labelFont, valueFont, borderColor);
+            addKeyValueRow(patientTable, "Patient ID", value(order, "patient_number", "-"),
+                "Sample Type", value(order, "specimen_type", "-"), labelFont, valueFont, borderColor);
+            addKeyValueRow(patientTable, "Ref. Doctor", doctorDisplay,
+                "Collection Date", formatTimestamp(order.get("collected_at")), labelFont, valueFont, borderColor);
+            addKeyValueRow(patientTable, "Phone", value(order, "patient_phone", "-"),
+                "Report Date", formatTimestamp(authorizedAt != null ? authorizedAt : order.get("received_at")), labelFont, valueFont, borderColor);
+        } else {
+            addGridInfoCell(patientTable, "Patient Name", value(order, "patient_name", "-"), labelFont, boldValueFont, borderColor);
+            addGridInfoCell(patientTable, "Patient ID", value(order, "patient_number", "-"), labelFont, valueFont, borderColor);
+            addGridInfoCell(patientTable, "Age / Sex", ageSex, labelFont, valueFont, borderColor);
+            addGridInfoCell(patientTable, "Phone", value(order, "patient_phone", "-"), labelFont, valueFont, borderColor);
+            addGridInfoCell(patientTable, "Ref. Doctor", doctorDisplay, labelFont, valueFont, borderColor);
+            addGridInfoCell(patientTable, "Order No.", value(order, "order_number", "-"), labelFont, boldValueFont, borderColor);
+            addGridInfoCell(patientTable, "Sample / Type", value(order, "sample_barcode", "-") + " (" + value(order, "specimen_type", "-") + ")", labelFont, valueFont, borderColor);
+            addGridInfoCell(patientTable, "Collected / Reported", formatTimestamp(order.get("collected_at")) + " / " + formatTimestamp(authorizedAt), labelFont, valueFont, borderColor);
+        }
+        document.add(patientTable);
+
+        // 4. Panel-grouped results tables (repeating headers across pages)
+        List<ParamRow> paramRows = loadOrderParameters(tenantId, orderId);
+        Color stripeColor = isMinimal ? Color.WHITE : new Color(248, 250, 252);
+
+        String activeTestName = null;
+        PdfPTable currentTable = null;
+        int rowIndex = 0;
+
+        for (ParamRow row : paramRows) {
+            if (!row.testName().equals(activeTestName)) {
+                if (currentTable != null) {
+                    document.add(currentTable);
+                }
+                activeTestName = row.testName();
+                rowIndex = 0;
+
+                PdfPTable sectionBar = new PdfPTable(1);
+                sectionBar.setWidthPercentage(100);
+                sectionBar.setSpacingBefore(6);
+                PdfPCell secCell = new PdfPCell(new Phrase(activeTestName.toUpperCase(Locale.ROOT), panelBannerFont));
+                secCell.setPadding(5.5f);
+                if (isMinimal) {
+                    secCell.setBackgroundColor(Color.WHITE);
+                    secCell.setBorder(Rectangle.BOTTOM);
+                    secCell.setBorderColor(Color.BLACK);
+                    secCell.setBorderWidth(1f);
+                } else {
+                    secCell.setBackgroundColor(accentColor);
+                    secCell.setBorder(Rectangle.NO_BORDER);
+                }
+                sectionBar.addCell(secCell);
+                document.add(sectionBar);
+
+                currentTable = showRemarkColumn ? new PdfPTable(6) : new PdfPTable(5);
+                currentTable.setWidthPercentage(100);
+                currentTable.setWidths(showRemarkColumn
+                    ? new float[]{2.9f, 1.2f, 1.0f, 1.9f, 1.0f, 1.9f}
+                    : new float[]{3.4f, 1.4f, 1.2f, 2.3f, 1.1f});
+                currentTable.setHeaderRows(1);
+
+                List<String> headings = showRemarkColumn
+                    ? List.of("Investigation (Parameter)", "Result", "Unit", "Reference Range", "Flag", "Remark")
+                    : List.of("Investigation (Parameter)", "Result", "Unit", "Reference Range", "Flag");
+
+                for (String heading : headings) {
+                    PdfPCell hCell = new PdfPCell(new Phrase(heading, tableHeaderFont));
+                    hCell.setPadding(5.5f);
+                    if (isMinimal) {
+                        hCell.setBackgroundColor(Color.WHITE);
+                        hCell.setBorder(Rectangle.BOTTOM);
+                        hCell.setBorderColor(Color.BLACK);
+                    } else {
+                        hCell.setBackgroundColor(tableHeaderColor);
+                        hCell.setBorderColor(tableHeaderColor);
+                    }
+                    if ("Flag".equals(heading)) {
+                        hCell.setHorizontalAlignment(Element.ALIGN_CENTER);
+                    }
+                    currentTable.addCell(hCell);
+                }
+            }
+
+            Color rowBg = (rowIndex++ % 2 == 1) ? stripeColor : Color.WHITE;
+            String flagText = row.flag();
+            boolean abnormal = List.of("HIGH", "LOW", "ABNORMAL", "CRITICAL").contains(flagText);
+            Font resultFont = abnormal ? ("LOW".equals(flagText) ? lowFlagFont : highFlagFont) : boldValueFont;
+            Font flagFont = switch (flagText) {
+                case "HIGH", "ABNORMAL", "CRITICAL" -> highFlagFont;
+                case "LOW" -> lowFlagFont;
+                case "NORMAL" -> normalFlagFont;
+                default -> valueFont;
+            };
+
+            currentTable.addCell(styledCell(row.parameterName(), boldValueFont, rowBg, borderColor, Element.ALIGN_LEFT));
+            currentTable.addCell(styledCell(row.resultText(), resultFont, rowBg, borderColor, Element.ALIGN_LEFT));
+            currentTable.addCell(styledCell(row.unit(), valueFont, rowBg, borderColor, Element.ALIGN_LEFT));
+            currentTable.addCell(styledCell(row.referenceRange(), valueFont, rowBg, borderColor, Element.ALIGN_LEFT));
+            currentTable.addCell(styledCell("NORMAL".equals(flagText) ? "-" : flagText, flagFont, rowBg, borderColor, Element.ALIGN_CENTER));
+            if (showRemarkColumn) {
+                currentTable.addCell(styledCell(row.remark(), valueFont, rowBg, borderColor, Element.ALIGN_LEFT));
+            }
+        }
+        if (currentTable != null) {
+            document.add(currentTable);
+        }
+
+        // 5. Interpretation & Clinical Remarks Box
+        var remarks = loadClinicalRemarks(tenantId, orderId);
+        if (showInterpretation) {
+            PdfPTable interpBox = new PdfPTable(1);
+            interpBox.setWidthPercentage(100);
+            interpBox.setSpacingBefore(10);
+            PdfPCell interpCell = new PdfPCell();
+            interpCell.setBackgroundColor(softTint);
+            interpCell.setBorderColor(borderColor);
+            interpCell.setPadding(8);
+            interpCell.addElement(new Paragraph("Interpretation", labelFont));
+            if (remarks.isEmpty()) {
+                interpCell.addElement(new Paragraph("• Correlate clinically with patient history and physical findings.", valueFont));
+            } else {
+                for (var item : remarks) {
+                    interpCell.addElement(new Paragraph(
+                        "• " + value(item, "test_name", "Observation") + ": " + value(item, "professional_comment", ""),
+                        valueFont
+                    ));
+                }
+            }
+            interpBox.addCell(interpCell);
+            document.add(interpBox);
+        }
+
+        Paragraph clinicalNote = new Paragraph(
+            "Note: The above results should be interpreted by a qualified medical practitioner in the context of clinical findings.",
+            italicNoteFont
+        );
+        clinicalNote.setSpacingBefore(8);
+        clinicalNote.setSpacingAfter(12);
+        document.add(clinicalNote);
+
+        // 6. Verification QR + Dual Signatures Block
+        PdfPTable footerGrid = new PdfPTable(3);
+        footerGrid.setWidthPercentage(100);
+        footerGrid.setWidths(new float[]{1.6f, 2.2f, 2.4f});
+        footerGrid.setKeepTogether(true);
+
+        PdfPCell qrCell = new PdfPCell();
+        qrCell.setBorder(Rectangle.NO_BORDER);
+        qrCell.setVerticalAlignment(Element.ALIGN_BOTTOM);
+        if (showQrCode) {
+            Image qrImg = createVerificationMatrixImage(verificationCode + "|" + reportId);
+            qrImg.scaleAbsolute(54, 54);
+            qrCell.addElement(qrImg);
+            qrCell.addElement(new Paragraph("Scan to verify this report", metaFont));
+            qrCell.addElement(new Paragraph("Code: " + verificationCode.substring(0, Math.min(12, verificationCode.length())), metaFont));
+        }
+        footerGrid.addCell(qrCell);
+
+        PdfPCell techCell = new PdfPCell();
+        techCell.setBorder(Rectangle.NO_BORDER);
+        techCell.setVerticalAlignment(Element.ALIGN_BOTTOM);
+        if (showTechnicianSignatory) {
+            String techName = style.path("technicianName").asText("Lab Technician");
+            String techTitle = style.path("technicianTitle").asText("Laboratory Technician");
+            Paragraph tLabel = new Paragraph("Technician", metaFont);
+            tLabel.setAlignment(Element.ALIGN_CENTER);
+            Paragraph tName = new Paragraph(techName, boldValueFont);
+            tName.setAlignment(Element.ALIGN_CENTER);
+            Paragraph tTitle = new Paragraph(techTitle, metaFont);
+            tTitle.setAlignment(Element.ALIGN_CENTER);
+            techCell.addElement(tLabel);
+            techCell.addElement(tName);
+            techCell.addElement(tTitle);
+        }
+        footerGrid.addCell(techCell);
+
+        PdfPCell sigCell = new PdfPCell();
+        sigCell.setBorder(Rectangle.NO_BORDER);
+        sigCell.setVerticalAlignment(Element.ALIGN_BOTTOM);
+        int sigAlign = switch (style.path("signatureAlignment").asText("RIGHT")) {
+            case "LEFT" -> Element.ALIGN_LEFT;
+            case "CENTER" -> Element.ALIGN_CENTER;
+            default -> Element.ALIGN_RIGHT;
+        };
+        String signatory = value(order, "report_signatory", "Authorized Laboratory Professional");
+        Paragraph sigLine = new Paragraph("________________________", metaFont);
+        sigLine.setAlignment(sigAlign);
+        Paragraph sigName = new Paragraph(signatory, boldValueFont);
+        sigName.setAlignment(sigAlign);
+        Paragraph sigDate = new Paragraph(
+            isAuthorized ? "Authorized on: " + formatTimestamp(authorizedAt) : "Not yet authorized",
+            metaFont
+        );
+        sigDate.setAlignment(sigAlign);
+        sigCell.addElement(sigLine);
+        sigCell.addElement(sigName);
+        sigCell.addElement(sigDate);
+        footerGrid.addCell(sigCell);
+
+        document.add(footerGrid);
+        document.close();
+        return output.toByteArray();
+    }
+
+    private ResolvedTemplate resolveTemplate(UUID tenantId, UUID templateId, String themeKey) throws Exception {
+        if (templateId != null) {
+            var rows = jdbc.queryForList(
+                """
+                SELECT id, name, version_number, COALESCE(theme_key, 'modern_teal') AS theme_key,
+                       template_json::text AS template_json
+                FROM report_templates
+                WHERE id = ? AND tenant_id = ? AND active = true
+                """,
+                templateId, tenantId
+            );
+            if (!rows.isEmpty()) {
+                var r = rows.get(0);
+                return new ResolvedTemplate(
+                    (UUID) r.get("id"), String.valueOf(r.get("name")),
+                    ((Number) r.get("version_number")).intValue(),
+                    String.valueOf(r.get("theme_key")),
+                    objectMapper.readTree(String.valueOf(r.get("template_json")))
+                );
+            }
+        }
+        if (themeKey != null && !themeKey.isBlank()) {
+            var rows = jdbc.queryForList(
+                """
+                SELECT id, name, version_number, COALESCE(theme_key, 'modern_teal') AS theme_key,
+                       template_json::text AS template_json
+                FROM report_templates
+                WHERE tenant_id = ? AND active = true AND lower(theme_key) = lower(?)
+                ORDER BY is_default DESC, updated_at DESC
+                LIMIT 1
+                """,
+                tenantId, themeKey.trim()
+            );
+            if (!rows.isEmpty()) {
+                var r = rows.get(0);
+                return new ResolvedTemplate(
+                    (UUID) r.get("id"), String.valueOf(r.get("name")),
+                    ((Number) r.get("version_number")).intValue(),
+                    String.valueOf(r.get("theme_key")),
+                    objectMapper.readTree(String.valueOf(r.get("template_json")))
+                );
+            }
+            var fallback = TemplateController.builtInConfiguration(themeKey);
+            return new ResolvedTemplate(
+                null, themeKey, 1, themeKey.toLowerCase(Locale.ROOT),
+                objectMapper.valueToTree(fallback)
+            );
+        }
+
+        var rows = jdbc.queryForList(
+            """
+            SELECT id, name, version_number, COALESCE(theme_key, 'modern_teal') AS theme_key,
+                   template_json::text AS template_json
+            FROM report_templates
+            WHERE tenant_id = ? AND active = true AND is_default = true
+            ORDER BY updated_at DESC
+            LIMIT 1
+            """,
+            tenantId
+        );
+        if (!rows.isEmpty()) {
+            var r = rows.get(0);
+            return new ResolvedTemplate(
+                (UUID) r.get("id"), String.valueOf(r.get("name")),
+                ((Number) r.get("version_number")).intValue(),
+                String.valueOf(r.get("theme_key")),
+                objectMapper.readTree(String.valueOf(r.get("template_json")))
+            );
+        }
+        var fallback = TemplateController.builtInConfiguration("modern_teal");
+        return new ResolvedTemplate(null, "Modern teal", 1, "modern_teal", objectMapper.valueToTree(fallback));
+    }
+
+    private Image createVerificationMatrixImage(String seed) throws Exception {
+        byte[] hash = MessageDigest.getInstance("SHA-256").digest(seed.getBytes(StandardCharsets.UTF_8));
+        int size = 21;
+        int scale = 4;
+        BufferedImage img = new BufferedImage(size * scale, size * scale, BufferedImage.TYPE_INT_RGB);
+        Graphics2D g = img.createGraphics();
+        g.setColor(Color.WHITE);
+        g.fillRect(0, 0, size * scale, size * scale);
+        g.setColor(Color.BLACK);
+
+        drawFinder(g, 0, 0, scale);
+        drawFinder(g, size - 7, 0, scale);
+        drawFinder(g, 0, size - 7, scale);
+
+        int bit = 0;
+        for (int y = 0; y < size; y++) {
+            for (int x = 0; x < size; x++) {
+                boolean inFinder = (x < 8 && y < 8) || (x >= size - 8 && y < 8) || (x < 8 && y >= size - 8);
+                if (inFinder) continue;
+                int b = hash[(bit / 8) % hash.length] & 0xFF;
+                boolean dark = ((b >> (bit % 8)) & 1) == 1;
+                bit++;
+                if (dark) {
+                    g.fillRect(x * scale, y * scale, scale, scale);
+                }
+            }
+        }
+        g.dispose();
+        ByteArrayOutputStream png = new ByteArrayOutputStream();
+        ImageIO.write(img, "png", png);
+        return Image.getInstance(png.toByteArray());
+    }
+
+    private static void drawFinder(Graphics2D g, int ox, int oy, int scale) {
+        g.setColor(Color.BLACK);
+        g.fillRect(ox * scale, oy * scale, 7 * scale, 7 * scale);
+        g.setColor(Color.WHITE);
+        g.fillRect((ox + 1) * scale, (oy + 1) * scale, 5 * scale, 5 * scale);
+        g.setColor(Color.BLACK);
+        g.fillRect((ox + 2) * scale, (oy + 2) * scale, 3 * scale, 3 * scale);
     }
 
     private Map<String, Object> loadOrderMetadata(UUID tenantId, UUID orderId) {
@@ -462,12 +883,13 @@ public class ReportController {
         );
     }
 
-    private List<Map<String, Object>> loadOrderParameters(UUID tenantId, UUID orderId) {
+    private List<?> loadOrderParametersRaw(UUID tenantId, UUID orderId) {
         return jdbc.queryForList(
             """
-            SELECT t.name AS test_name, tp.name AS parameter_name, tp.unit,
+            SELECT t.name AS test_name, tp.name AS parameter_name,
+                   COALESCE(rp.unit_snapshot, tp.unit) AS unit,
                    rp.numeric_value, rp.textual_value, rp.flag, rp.remark,
-                   tr.status AS result_status,
+                   rp.range_snapshot, tr.status AS result_status,
                    rr.textual_range, rr.low_value, rr.high_value
             FROM order_items oi
             JOIN tests t ON t.id = oi.test_id
@@ -481,20 +903,72 @@ public class ReportController {
                 FROM reference_ranges r
                 WHERE r.parameter_id = tp.id
                   AND (r.sex IS NULL OR r.sex = p.sex)
-                  AND (r.age_min_months IS NULL OR r.age_min_months <=
+                  AND (r.age_min_months IS NULL OR (p.date_of_birth IS NOT NULL AND r.age_min_months <=
                       (EXTRACT(YEAR FROM age(CURRENT_DATE, p.date_of_birth)) * 12
-                       + EXTRACT(MONTH FROM age(CURRENT_DATE, p.date_of_birth))))
-                  AND (r.age_max_months IS NULL OR r.age_max_months >=
+                       + EXTRACT(MONTH FROM age(CURRENT_DATE, p.date_of_birth)))))
+                  AND (r.age_max_months IS NULL OR (p.date_of_birth IS NOT NULL AND r.age_max_months >=
                       (EXTRACT(YEAR FROM age(CURRENT_DATE, p.date_of_birth)) * 12
-                       + EXTRACT(MONTH FROM age(CURRENT_DATE, p.date_of_birth))))
+                       + EXTRACT(MONTH FROM age(CURRENT_DATE, p.date_of_birth)))))
                 ORDER BY (r.sex IS NOT NULL) DESC, (r.age_min_months IS NOT NULL) DESC
                 LIMIT 1
             ) rr ON true
             WHERE o.id = ? AND o.tenant_id = ?
-            ORDER BY t.name, tp.sort_order
+            ORDER BY t.name, tp.sort_order, tp.name
             """,
             orderId, tenantId
         );
+    }
+
+    private List<ParamRow> loadOrderParameters(UUID tenantId, UUID orderId) {
+        var raw = jdbc.queryForList(
+            """
+            SELECT t.name AS test_name, tp.name AS parameter_name,
+                   COALESCE(rp.unit_snapshot, tp.unit) AS unit,
+                   rp.numeric_value, rp.textual_value, rp.flag, rp.remark,
+                   rp.range_snapshot, rr.textual_range, rr.low_value, rr.high_value
+            FROM order_items oi
+            JOIN tests t ON t.id = oi.test_id
+            JOIN test_parameters tp ON tp.test_id = oi.test_id
+            JOIN test_orders o ON o.id = oi.order_id
+            JOIN patients p ON p.id = o.patient_id
+            LEFT JOIN test_results tr ON tr.order_item_id = oi.id AND tr.tenant_id = o.tenant_id
+            LEFT JOIN result_parameters rp ON rp.result_id = tr.id AND rp.parameter_id = tp.id
+            LEFT JOIN LATERAL (
+                SELECT r.low_value, r.high_value, r.textual_range
+                FROM reference_ranges r
+                WHERE r.parameter_id = tp.id
+                  AND (r.sex IS NULL OR r.sex = p.sex)
+                  AND (r.age_min_months IS NULL OR (p.date_of_birth IS NOT NULL AND r.age_min_months <=
+                      (EXTRACT(YEAR FROM age(CURRENT_DATE, p.date_of_birth)) * 12
+                       + EXTRACT(MONTH FROM age(CURRENT_DATE, p.date_of_birth)))))
+                  AND (r.age_max_months IS NULL OR (p.date_of_birth IS NOT NULL AND r.age_max_months >=
+                      (EXTRACT(YEAR FROM age(CURRENT_DATE, p.date_of_birth)) * 12
+                       + EXTRACT(MONTH FROM age(CURRENT_DATE, p.date_of_birth)))))
+                ORDER BY (r.sex IS NOT NULL) DESC, (r.age_min_months IS NOT NULL) DESC
+                LIMIT 1
+            ) rr ON true
+            WHERE o.id = ? AND o.tenant_id = ?
+            ORDER BY t.name, tp.sort_order, tp.name
+            """,
+            orderId, tenantId
+        );
+        List<ParamRow> rows = new ArrayList<>();
+        for (var m : raw) {
+            String resText = m.get("numeric_value") != null
+                ? String.valueOf(m.get("numeric_value"))
+                : (m.get("textual_value") == null ? "-" : String.valueOf(m.get("textual_value")));
+            String flagText = m.get("flag") == null ? "-" : String.valueOf(m.get("flag")).trim().toUpperCase();
+            rows.add(new ParamRow(
+                value(m, "test_name", "Laboratory Investigation"),
+                value(m, "parameter_name", "-"),
+                value(m, "unit", "-"),
+                resText,
+                referenceRange(m),
+                flagText,
+                value(m, "remark", "-")
+            ));
+        }
+        return rows;
     }
 
     private List<Map<String, Object>> loadClinicalRemarks(UUID tenantId, UUID orderId) {
@@ -513,8 +987,43 @@ public class ReportController {
         );
     }
 
-    private static PdfPCell styledCell(String text, Font font, java.awt.Color bg,
-                                       java.awt.Color borderColor, int alignment) {
+    private static void addKeyValueRow(
+        PdfPTable table, String leftLabel, String leftValue,
+        String rightLabel, String rightValue,
+        Font labelFont, Font valueFont, Color borderColor
+    ) {
+        PdfPCell left = new PdfPCell();
+        left.setBorderColor(borderColor);
+        left.setPadding(5);
+        Phrase lp = new Phrase();
+        lp.add(new Phrase(leftLabel + ": ", labelFont));
+        lp.add(new Phrase(leftValue, valueFont));
+        left.addElement(lp);
+        table.addCell(left);
+
+        PdfPCell right = new PdfPCell();
+        right.setBorderColor(borderColor);
+        right.setPadding(5);
+        Phrase rp = new Phrase();
+        rp.add(new Phrase(rightLabel + ": ", labelFont));
+        rp.add(new Phrase(rightValue, valueFont));
+        right.addElement(rp);
+        table.addCell(right);
+    }
+
+    private static void addGridInfoCell(
+        PdfPTable table, String label, String val,
+        Font labelFont, Font valueFont, Color borderColor
+    ) {
+        PdfPCell cell = new PdfPCell();
+        cell.setBorderColor(borderColor);
+        cell.setPadding(5);
+        cell.addElement(new Paragraph(label, labelFont));
+        cell.addElement(new Paragraph(val, valueFont));
+        table.addCell(cell);
+    }
+
+    private static PdfPCell styledCell(String text, Font font, Color bg, Color borderColor, int alignment) {
         PdfPCell cell = new PdfPCell(new Phrase(text, font));
         cell.setBackgroundColor(bg);
         cell.setBorderColor(borderColor);
@@ -525,21 +1034,14 @@ public class ReportController {
     }
 
     private static String value(Map<String, Object> map, String key, String fallback) {
-        Object value = map.get(key);
-        if (value == null) return fallback;
-        String text = String.valueOf(value).trim();
+        Object val = map.get(key);
+        if (val == null) return fallback;
+        String text = String.valueOf(val).trim();
         return text.isEmpty() ? fallback : text;
     }
 
-    private static void addInfoCell(PdfPTable table, String label, String value,
-                                    Font labelFont, Font valueFont) {
-        PdfPCell cell = new PdfPCell();
-        cell.setBorder(Rectangle.BOTTOM);
-        cell.setBorderColor(java.awt.Color.LIGHT_GRAY);
-        cell.setPadding(5);
-        cell.addElement(new Paragraph(label, labelFont));
-        cell.addElement(new Paragraph(value, valueFont));
-        table.addCell(cell);
+    private static String joinNonBlank(String sep, List<String> parts) {
+        return parts.stream().filter(s -> s != null && !s.isBlank()).collect(java.util.stream.Collectors.joining(sep));
     }
 
     private static String calculateAge(Object dateOfBirth) {
@@ -549,10 +1051,10 @@ public class ReportController {
                 ? sqlDate.toLocalDate()
                 : LocalDate.parse(String.valueOf(dateOfBirth).substring(0, 10));
             Period period = Period.between(birthDate, LocalDate.now());
-            if (period.getYears() > 0) return period.getYears() + " years";
-            if (period.getMonths() > 0) return period.getMonths() + " months";
-            return period.getDays() + " days";
-        } catch (Exception exception) {
+            if (period.getYears() > 0) return period.getYears() + " Years";
+            if (period.getMonths() > 0) return period.getMonths() + " Months";
+            return period.getDays() + " Days";
+        } catch (Exception ex) {
             return "-";
         }
     }
@@ -561,16 +1063,20 @@ public class ReportController {
         if (timestamp == null) return "-";
         try {
             if (timestamp instanceof java.sql.Timestamp sqlTimestamp) {
-                return sqlTimestamp.toLocalDateTime().format(DateTimeFormatter.ofPattern("dd MMM yyyy, HH:mm"));
+                return sqlTimestamp.toLocalDateTime().format(DateTimeFormatter.ofPattern("dd MMM yyyy, hh:mm a"));
             }
             String text = String.valueOf(timestamp).replace('T', ' ');
             return text.length() >= 16 ? text.substring(0, 16) : text;
-        } catch (Exception exception) {
+        } catch (Exception ex) {
             return String.valueOf(timestamp);
         }
     }
 
     private static String referenceRange(Map<String, Object> parameter) {
+        Object snap = parameter.get("range_snapshot");
+        if (snap != null && !String.valueOf(snap).isBlank() && !"Lab configured".equalsIgnoreCase(String.valueOf(snap))) {
+            return String.valueOf(snap);
+        }
         Object textual = parameter.get("textual_range");
         if (textual != null && !String.valueOf(textual).isBlank()) return String.valueOf(textual);
         Object low = parameter.get("low_value");
@@ -589,18 +1095,26 @@ public class ReportController {
         return millimeters * 72f / 25.4f;
     }
 
-    private static java.awt.Color parseColor(String value, java.awt.Color fallback) {
+    private static Color parseColor(String value, Color fallback) {
         try {
-            if (!value.matches("#[0-9a-fA-F]{6}")) return fallback;
-            return java.awt.Color.decode(value);
-        } catch (NumberFormatException exception) {
+            if (value == null || !value.matches("#[0-9a-fA-F]{6}")) return fallback;
+            return Color.decode(value);
+        } catch (NumberFormatException ex) {
             return fallback;
         }
     }
 
+    private static String sha256Hex(String text) throws Exception {
+        return sha256Hex(text.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static String sha256Hex(byte[] bytes) throws Exception {
+        return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+    }
+
     @GetMapping("/{reportId}/access-log")
     @Transactional
-    public ResponseEntity<Map<String, Object>> logAccess(
+    public ResponseEntity<?> logAccess(
         @AuthenticationPrincipal LabCarePrincipal principal,
         @PathVariable UUID reportId
     ) {
@@ -609,7 +1123,7 @@ public class ReportController {
             Integer.class, reportId, principal.tenantId()
         );
         if (count == null || count == 0) {
-            throw new jakarta.persistence.EntityNotFoundException("Report not found");
+            throw new EntityNotFoundException("Report not found");
         }
         jdbc.update(
             "INSERT INTO report_access_logs(tenant_id, report_id, user_id, action) VALUES (?, ?, ?, 'VIEW')",
@@ -629,7 +1143,7 @@ public class ReportController {
         @PathVariable UUID reportId,
         @RequestParam(defaultValue = "false") boolean inline
     ) {
-        Map<String, Object> report = jdbc.queryForMap(
+        var report = jdbc.queryForMap(
             """
             SELECT mr.pdf_data, mr.status, mr.verification_code,
                    o.order_number
@@ -641,7 +1155,7 @@ public class ReportController {
         );
         byte[] pdf = (byte[]) report.get("pdf_data");
         if (pdf == null) {
-            throw new jakarta.persistence.EntityNotFoundException("Authorized PDF not found");
+            throw new EntityNotFoundException("Authorized PDF not found");
         }
         jdbc.update(
             "INSERT INTO report_access_logs(tenant_id, report_id, user_id, action) VALUES (?, ?, ?, ?)",
