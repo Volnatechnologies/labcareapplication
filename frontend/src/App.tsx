@@ -545,7 +545,7 @@ function SampleTrackingPage() {
 }
 
 function LaboratoryReportsPage() {
-  return <ReportsPage />
+  return <ReportsPage mode="reports" />
 }
 
 function OutstandingPaymentsPage() {
@@ -637,7 +637,7 @@ function DeliveryHistoryPage() {
   ]} columns={[{key:'recipient',label:'Recipient'},{key:'channel',label:'Channel'},{key:'template',label:'Template'},{key:'status',label:'Status',format:v=><StatusChip value={v}/>},{key:'created_at',label:'Queued',format:v=>v?new Date(String(v)).toLocaleString('en-IN'):'-'}]} />
 }
 
-function ReportsPage() {
+function ReportsPage({ mode = 'authorization' }: { mode?: 'authorization' | 'reports' }) {
   const themeTemplates = useQuery({
     queryKey: ['report-templates'],
     queryFn: async () => (await api.get('/administration/report-templates')).data as Array<{ is_default?: boolean; theme_key?: string; template_json?: unknown }>,
@@ -800,7 +800,7 @@ function ReportsPage() {
 
   return <Box>
     <Box className="no-print">
-      <PageHeader title="Laboratory reports" subtitle="Authorization, printable A4 preview and PDF download" />
+      <PageHeader title={mode === 'authorization' ? 'Report authorization' : 'Laboratory reports'} subtitle={mode === 'authorization' ? 'Review test orders and record final authorization' : 'Authorized A4 report preview, PDF download and printing'} />
       {error && <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>}
       {message && <Alert severity="success" sx={{ mb: 2 }}>{message}</Alert>}
 
