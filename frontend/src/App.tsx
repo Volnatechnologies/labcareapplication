@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from 'react'
+import { useMemo, useState, type ReactNode, useEffect } from 'react'
 import {
   Alert, AppBar, Avatar, Badge, Box, Button, Card, CardContent, Chip, CssBaseline,
   Dialog, DialogActions, DialogContent, DialogTitle, Divider, Drawer, IconButton,
@@ -659,6 +659,33 @@ function ReportsPage() {
   const queryClient = useQueryClient()
   const reports = useQuery({ queryKey: ['reports-list'], queryFn: async () => (await api.get('/reports')).data })
   const [orderId, setOrderId] = useState('')
+  const [inlinePdfUrl, setInlinePdfUrl] = useState<string | null>(null)
+  const [inlinePdfLoading, setInlinePdfLoading] = useState(false)
+  const [inlinePdfError, setInlinePdfError] = useState<string | null>(null)
+  useEffect(() => {
+    if (!orderId) { setInlinePdfUrl(null); setInlinePdfError(null); return }
+    let active = true
+    let objectUrl: string | null = null
+    setInlinePdfLoading(true)
+    setInlinePdfError(null)
+    api.get(`/reports/${orderId}/preview-pdf`, { responseType: 'blob' })
+      .then(res => {
+        if (!active) return
+        objectUrl = URL.createObjectURL(new Blob([res.data], { type: 'application/pdf' }))
+        setInlinePdfUrl(objectUrl)
+      })
+      .catch(err => {
+        if (active) {
+          setInlinePdfUrl(null)
+          setInlinePdfError(err?.response?.data?.message || err?.message || 'Failed to load PDF preview')
+        }
+      })
+      .finally(() => { if (active) setInlinePdfLoading(false) })
+    return () => {
+      active = false
+      if (objectUrl) URL.revokeObjectURL(objectUrl)
+    }
+  }, [orderId, defaultThemeRow?.theme_key])
   const [search, setSearch] = useState('')
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
@@ -822,10 +849,24 @@ function ReportsPage() {
             Print report
           </Button>
         </Stack>
+        {orderId && (
+          <Box sx={{ mt: 2 }}>
+            {inlinePdfLoading && <Typography variant="body2" color="text.secondary">Loading A4 PDF preview...</Typography>}
+            {inlinePdfError && <Alert severity="error">{inlinePdfError}</Alert>}
+            {inlinePdfUrl && (
+              <Box
+                component="iframe"
+                title="Live A4 Report PDF Preview"
+                src={inlinePdfUrl}
+                sx={{ width: '100%', height: 860, border: '1px solid #dde5ed', borderRadius: 1, bgcolor: '#fff' }}
+              />
+            )}
+          </Box>
+        )}
       </Stack></CardContent></Card>
     </Box>
 
-    {orderId && (summary.isLoading ? <Skeleton height={340} /> : orderMeta && <Box className="print-sheet">
+    {orderId && (summary.isLoading ? <Skeleton height={340} /> : orderMeta && <Box className="print-sheet" sx={inlinePdfUrl ? { display: 'none', '@media print': { display: 'block' } } : undefined}>
       <Box sx={{ textAlign: 'center', mb: 2 }}>
         <Typography variant="h5" fontWeight={900} letterSpacing={0.4}>{orderMeta.report_header || orderMeta.laboratory_name || 'Diagnostic Laboratory'}</Typography>
         <Typography variant="caption" color="text.secondary" display="block">
@@ -848,29 +889,43 @@ function ReportsPage() {
         <Box><Typography variant="caption" color="text.secondary">Collected / Received</Typography><Typography variant="body2">{formatDate(orderMeta.collected_at)} / {formatDate(orderMeta.received_at)}</Typography></Box>
       </Box>
 
-      <Table size="small" className="print-results-table">
-        <TableHead><TableRow sx={{ '& th': { bgcolor: previewTableHeader, color: '#fff' } }}>
-          <TableCell>Test / Parameter</TableCell>
-          <TableCell>Result</TableCell>
-          <TableCell>Unit</TableCell>
-          <TableCell>Reference range</TableCell>
-          <TableCell align="center">Flag</TableCell>
-          <TableCell>Remark</TableCell>
-        </TableRow></TableHead>
-        <TableBody>{reportParams.map((p: any, idx: number) => {
-          const val = p.numeric_value !== null && p.numeric_value !== undefined ? String(p.numeric_value) : (p.textual_value || '-')
-          const flag = String(p.flag || '-').toUpperCase()
-          const flagClass = flag === 'HIGH' || flag === 'ABNORMAL' || flag === 'CRITICAL' ? 'print-flag-high' : flag === 'LOW' ? 'print-flag-low' : flag === 'NORMAL' ? 'print-flag-normal' : ''
-          return <TableRow key={`${p.test_name}-${p.parameter_name}-${idx}`}>
-            <TableCell><Typography variant="caption" color="text.secondary" display="block">{p.test_name}</Typography><Typography variant="body2" fontWeight={700}>{p.parameter_name}</Typography></TableCell>
-            <TableCell><span className={flagClass} style={{ fontWeight: 700 }}>{val}</span></TableCell>
-            <TableCell>{p.unit || '-'}</TableCell>
-            <TableCell>{formatRange(p)}</TableCell>
-            <TableCell align="center"><span className={flagClass}>{flag}</span></TableCell>
-            <TableCell>{p.remark || '-'}</TableCell>
-          </TableRow>
-        })}</TableBody>
-      </Table>
+      {Object.entries<any[]>(
+        reportParams.reduce((acc: Record<string, any[]>, p: any) => {
+          const key = p.test_name || 'Diagnostic Panel'
+          if (!acc[key]) acc[key] = []
+          acc[key].push(p)
+          return acc
+        }, {})
+      ).map(([testName, params]) => (
+        <Box key={testName} sx={{ mb: 2 }}>
+          <Box sx={{ bgcolor: previewAccent, color: '#fff', px: 1.5, py: 0.6, fontWeight: 800, fontSize: '0.78rem', letterSpacing: 0.5, textTransform: 'uppercase' }}>
+            {testName}
+          </Box>
+          <Table size="small" className="print-results-table">
+            <TableHead><TableRow sx={{ '& th': { backgroundColor: `${previewTableHeader} !important`, color: '#fff !important' } }}>
+              <TableCell>Investigation (Parameter)</TableCell>
+              <TableCell>Result</TableCell>
+              <TableCell>Unit</TableCell>
+              <TableCell>Reference range</TableCell>
+              <TableCell align="center">Flag</TableCell>
+              <TableCell>Remark</TableCell>
+            </TableRow></TableHead>
+            <TableBody>{params.map((p: any, idx: number) => {
+              const val = p.numeric_value !== null && p.numeric_value !== undefined ? String(p.numeric_value) : (p.textual_value || '-')
+              const flag = String(p.flag || '-').toUpperCase()
+              const flagClass = flag === 'HIGH' || flag === 'ABNORMAL' || flag === 'CRITICAL' ? 'print-flag-high' : flag === 'LOW' ? 'print-flag-low' : flag === 'NORMAL' ? 'print-flag-normal' : ''
+              return <TableRow key={`${testName}-${p.parameter_name}-${idx}`}>
+                <TableCell><Typography variant="body2" fontWeight={700}>{p.parameter_name}</Typography></TableCell>
+                <TableCell><span className={flagClass} style={{ fontWeight: 700 }}>{val}</span></TableCell>
+                <TableCell>{p.unit || '-'}</TableCell>
+                <TableCell>{formatRange(p)}</TableCell>
+                <TableCell align="center"><span className={flagClass}>{flag}</span></TableCell>
+                <TableCell>{p.remark || '-'}</TableCell>
+              </TableRow>
+            })}</TableBody>
+          </Table>
+        </Box>
+      ))}
 
       {reportRemarks.length > 0 && <Box sx={{ mt: 2, p: 1.5, bgcolor: '#f7fafc', border: '1px solid #dde5ed', borderRadius: 1 }}>
         <Typography variant="caption" fontWeight={800} display="block" mb={0.5}>CLINICAL REMARKS</Typography>
