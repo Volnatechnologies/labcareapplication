@@ -258,7 +258,8 @@ public class ReportController {
     public ResponseEntity<byte[]> generate(
         @AuthenticationPrincipal LabCarePrincipal principal,
         @PathVariable UUID orderId,
-        @RequestParam(defaultValue = "false") boolean inline
+        @RequestParam(defaultValue = "false") boolean inline,
+        @RequestParam(defaultValue = "false") boolean refresh
     ) throws Exception {
         var order = loadOrderMetadata(principal.tenantId(), orderId);
         var report = jdbc.queryForMap(
@@ -271,7 +272,7 @@ public class ReportController {
         String disposition = inline ? "inline" : "attachment";
         UUID reportId = (UUID) report.get("id");
         byte[] existingPdf = (byte[]) report.get("pdf_data");
-        if (existingPdf != null) {
+        if (existingPdf != null && !refresh) {
             return ResponseEntity.ok()
                 .header(HttpHeaders.CONTENT_DISPOSITION, disposition + "; filename=\"report-" + order.get("order_number") + ".pdf\"")
                 .contentType(MediaType.APPLICATION_PDF)
@@ -322,11 +323,11 @@ public class ReportController {
                 template_version = ?,
                 template_snapshot = CAST(? AS jsonb),
                 updated_at = CURRENT_TIMESTAMP
-            WHERE id = ? AND tenant_id = ? AND status = 'AUTHORIZED' AND pdf_data IS NULL
+            WHERE id = ? AND tenant_id = ? AND status = 'AUTHORIZED' AND (? = true OR pdf_data IS NULL)
             """,
             "reports/" + reportId + "/v1.pdf", pdf, finalCode,
             template.id(), template.versionNumber(), snapshotJson,
-            reportId, principal.tenantId()
+            reportId, principal.tenantId(), refresh
         );
 
         Integer nextVersion = jdbc.queryForObject(
@@ -1161,7 +1162,8 @@ public class ReportController {
     public ResponseEntity<byte[]> download(
         @AuthenticationPrincipal LabCarePrincipal principal,
         @PathVariable UUID reportId,
-        @RequestParam(defaultValue = "false") boolean inline
+        @RequestParam(defaultValue = "false") boolean inline,
+        @RequestParam(defaultValue = "false") boolean refresh
     ) {
         var report = jdbc.queryForMap(
             """

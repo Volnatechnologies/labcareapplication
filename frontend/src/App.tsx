@@ -741,6 +741,25 @@ function ReportsPage({ mode = 'authorization' }: { mode?: 'authorization' | 'rep
     },
   })
 
+  const regeneratePdf = useMutation({
+    mutationFn: async () => (await api.post(`/reports/${orderId}/generate?refresh=true`, null, { responseType: 'blob' })).data,
+    onSuccess: (blob: any) => {
+      const url = URL.createObjectURL(new Blob([blob], { type: 'application/pdf' }))
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `report-${orderId}.pdf`
+      a.click()
+      URL.revokeObjectURL(url)
+      setError('')
+      setMessage('PDF regenerated with the active template and downloaded.')
+      queryClient.invalidateQueries({ queryKey: ['reports-list'] })
+      queryClient.invalidateQueries({ queryKey: ['report-summary', orderId] })
+    },
+    onError: (reason: unknown) => {
+      setMessage('')
+      setError(errMsg(reason, 'Unable to regenerate PDF. Record report authorization first.'))
+    },
+  })
   const downloadPdf = useMutation({
     mutationFn: async () => (await api.post(`/reports/${orderId}/generate`, null, { responseType: 'blob' })).data,
     onSuccess: (blob: any) => {
@@ -844,6 +863,9 @@ function ReportsPage({ mode = 'authorization' }: { mode?: 'authorization' | 'rep
           </Button>
           <Button variant="outlined" disabled={!orderId || !isReportAuthorized || downloadPdf.isPending} onClick={() => downloadPdf.mutate()} startIcon={<ClipboardCheck size={17} />}>
             Download PDF
+          </Button>
+          <Button variant="outlined" disabled={!orderId || !isReportAuthorized || regeneratePdf.isPending} onClick={() => regeneratePdf.mutate()}>
+            {regeneratePdf.isPending ? 'Regenerating...' : 'Regenerate PDF'}
           </Button>
           <Button variant="outlined" disabled={!orderId || !orderMeta} onClick={() => window.print()} startIcon={<Printer size={17} />}>
             Print report
