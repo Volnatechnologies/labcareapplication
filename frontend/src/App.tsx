@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useMemo, useState, type ReactNode, useEffect } from 'react'
 import {
   Alert, AppBar, Avatar, Badge, Box, Button, Card, CardContent, Chip, CssBaseline,
   Dialog, DialogActions, DialogContent, DialogTitle, Divider, Drawer, IconButton,
@@ -16,6 +16,10 @@ import {
 } from 'lucide-react'
 import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { ResultEntryWorkspace } from './components/ResultEntryWorkspace'
+import { SubscriptionWorkspace } from './components/SubscriptionWorkspace'
+import { AbhaLinkingPanel } from './components/AbhaLinkingPanel'
+import { ReportThemeDesigner } from './components/ReportThemeDesigner'
 import { api, login, register } from './api'
 
 const drawerWidth = 256
@@ -314,7 +318,7 @@ function DashboardPage() {
 }
 
 function PatientsPage() {
-  return <DataWorkspace title="Patients" subtitle="Patient records, visits and laboratory history" endpoint="/patients" searchable editable deletable createLabel="Register patient" emptyDescription="No patients have been registered. Create the first patient record to begin orders and billing." createFields={[
+  return <Box><DataWorkspace title="Patients" subtitle="Patient records, visits and laboratory history" endpoint="/patients" searchable editable deletable createLabel="Register patient" emptyDescription="No patients have been registered. Create the first patient record to begin orders and billing." createFields={[
     {name:'fullName',label:'Full name',required:true}, {name:'phone',label:'Phone number'}, {name:'sex',label:'Sex'},
     {name:'dateOfBirth',label:'Date of birth',type:'date'}, {name:'email',label:'Email address',type:'email'}, {name:'address',label:'Address'}
   ]} columns={[
@@ -323,7 +327,7 @@ function PatientsPage() {
     {key:'phone',label:'Contact'},
     {key:'sex',label:'Sex'},
     {key:'created_at',label:'Registered',format:v=>v?new Date(String(v)).toLocaleDateString('en-IN'):'-'},
-  ]}/>
+  ]}/><AbhaLinkingPanel /></Box>
 }
 
 function DoctorsPage() {
@@ -528,246 +532,7 @@ function App(){return <Routes><Route path="/login" element={<LoginPage/>}/><Rout
 export default App
 
 function ResultsPage() {
-  const queryClient = useQueryClient()
-  const worklist = useQuery({ queryKey: ['result-worklist'], queryFn: async () => (await api.get('/results/worklist')).data })
-  const [orderItemId, setOrderItemId] = useState('')
-  const [sampleId, setSampleId] = useState('')
-  const [comment, setComment] = useState('')
-  const [search, setSearch] = useState('')
-  const [statusFilter, setStatusFilter] = useState('ALL')
-  const [parameterEdits, setParameterEdits] = useState<Record<string, Record<string, string>>>({})
-  const [error, setError] = useState('')
-  const [notice, setNotice] = useState('')
-
-  const items = useQuery({
-    queryKey: ['result-parameters', orderItemId],
-    enabled: !!orderItemId,
-    queryFn: async () => (await api.get(`/results/order-items/${orderItemId}`)).data,
-  })
-
-  const worklistRows = (worklist.data || []) as any[]
-  const selected = worklistRows.find((row: any) => row.order_item_id === orderItemId)
-  const selectedResult = selected?.result_id
-  const isAuthorized = selected?.result_status === 'AUTHORIZED'
-  const sampleReady = selected?.sample_status === 'RECEIVED'
-
-  const filteredWorklist = useMemo(() => {
-    const q = search.trim().toLowerCase()
-    return worklistRows.filter((row: any) => {
-      if (row.order_item_id === orderItemId) return true
-      const matchesStatus = statusFilter === 'ALL' || row.result_status === statusFilter
-      const matchesQuery = !q ||
-        String(row.patient_name || '').toLowerCase().includes(q) ||
-        String(row.patient_number || '').toLowerCase().includes(q) ||
-        String(row.order_number || '').toLowerCase().includes(q) ||
-        String(row.test_name || '').toLowerCase().includes(q)
-      return matchesStatus && matchesQuery
-    })
-  }, [worklistRows, statusFilter, search, orderItemId])
-
-  useEffect(() => {
-    const first = ((items.data || []) as any[])[0]
-    if (first?.professional_comment) {
-      setComment(String(first.professional_comment))
-    } else if (selected?.professional_comment) {
-      setComment(String(selected.professional_comment))
-    } else {
-      setComment('')
-    }
-  }, [orderItemId, items.data, selected?.professional_comment])
-
-  const computeAutoFlag = (raw: string, low: unknown, high: unknown) => {
-    if (raw.trim() === '') return ''
-    const num = Number(raw)
-    if (Number.isNaN(num)) return ''
-    const hasLow = low !== null && low !== undefined && low !== ''
-    const hasHigh = high !== null && high !== undefined && high !== ''
-    if (hasLow && num < Number(low)) return 'LOW'
-    if (hasHigh && num > Number(high)) return 'HIGH'
-    if (hasLow || hasHigh) return 'NORMAL'
-    return ''
-  }
-
-  const parameters = ((items.data || []) as any[]).map((parameter: any) => ({
-    ...parameter,
-    numericValue: parameterEdits[parameter.id]?.numericValue ?? (parameter.numeric_value === null || parameter.numeric_value === undefined ? '' : String(parameter.numeric_value)),
-    textualValue: parameterEdits[parameter.id]?.textualValue ?? (parameter.textual_value ?? ''),
-    flag: parameterEdits[parameter.id]?.flag ?? (parameter.flag ?? ''),
-    remark: parameterEdits[parameter.id]?.remark ?? (parameter.remark ?? ''),
-  }))
-
-  const errMsg = (reason: unknown, fallback: string) =>
-    (reason as { response?: { data?: { message?: string } } }).response?.data?.message || fallback
-
-  const save = useMutation({
-    mutationFn: async (nextStatus: string) => (await api.post('/results', {
-      orderItemId,
-      sampleId,
-      status: nextStatus,
-      parameters: parameters.map((p: any) => ({
-        parameterId: p.id,
-        numericValue: p.numericValue === '' ? null : Number(p.numericValue),
-        textualValue: String(p.textualValue || '').trim() || null,
-        flag: p.flag || null,
-        remark: String(p.remark || '').trim() || null,
-      })),
-      comment,
-    })).data,
-    onSuccess: (_data, nextStatus) => {
-      setError('')
-      setNotice(nextStatus === 'SUBMITTED' ? 'Results submitted for clinical review.' : 'Draft saved.')
-      queryClient.invalidateQueries({ queryKey: ['result-worklist'] })
-      queryClient.invalidateQueries({ queryKey: ['result-parameters', orderItemId] })
-    },
-    onError: (reason: unknown) => {
-      setNotice('')
-      setError(errMsg(reason, 'Unable to save results'))
-    },
-  })
-
-  const review = useMutation({
-    mutationFn: async ({ id, resultStatus }: { id: string; resultStatus: string }) =>
-      (await api.patch(`/results/${id}/review`, { status: resultStatus, comment })).data,
-    onSuccess: (_data, vars) => {
-      setError('')
-      setNotice(vars.resultStatus === 'APPROVED' ? 'Result approved and ready for authorization.' : 'Correction requested from technician.')
-      queryClient.invalidateQueries({ queryKey: ['result-worklist'] })
-      queryClient.invalidateQueries({ queryKey: ['result-parameters', orderItemId] })
-    },
-    onError: (reason: unknown) => {
-      setNotice('')
-      setError(errMsg(reason, 'Unable to review result. Check that the signed-in role is authorized.'))
-    },
-  })
-
-  const authorize = useMutation({
-    mutationFn: async (id: string) => (await api.patch(`/results/${id}/authorize`)).data,
-    onSuccess: () => {
-      setError('')
-      setNotice('Result authorized.')
-      queryClient.invalidateQueries({ queryKey: ['result-worklist'] })
-      queryClient.invalidateQueries({ queryKey: ['result-parameters', orderItemId] })
-      queryClient.invalidateQueries({ queryKey: ['reports-list'] })
-    },
-    onError: (reason: unknown) => {
-      setNotice('')
-      setError(errMsg(reason, 'Unable to authorize result. Only approved results can be authorized.'))
-    },
-  })
-
-  const updateNumeric = (p: any, value: string) => {
-    setParameterEdits((current) => ({
-      ...current,
-      [p.id]: {
-        ...current[p.id],
-        numericValue: value,
-        ...(value !== '' ? { textualValue: '' } : {}),
-        flag: computeAutoFlag(value, p.low_value, p.high_value),
-      },
-    }))
-  }
-
-  const updateTextual = (p: any, value: string) => {
-    setParameterEdits((current) => ({
-      ...current,
-      [p.id]: {
-        ...current[p.id],
-        textualValue: value,
-        ...(value !== '' ? { numericValue: '' } : {}),
-      },
-    }))
-  }
-
-  const setField = (id: string, key: string, value: string) =>
-    setParameterEdits((current) => ({ ...current, [id]: { ...current[id], [key]: value } }))
-
-  return <Box><PageHeader title="Result entry" subtitle="Enter test parameters, auto-flag abnormal values, review and authorize" />
-    {error && <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>}
-    {notice && <Alert severity="success" sx={{ mb: 2 }}>{notice}</Alert>}
-    <Card variant="outlined" className="panel-card"><CardContent><Stack spacing={2}>
-      <Stack direction={{ xs: 'column', md: 'row' }} gap={1.5}>
-        <TextField size="small" label="Search patient, order or test" value={search} onChange={(e) => setSearch(e.target.value)} sx={{ flex: 1 }} />
-        <TextField select size="small" label="Filter status" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} sx={{ minWidth: 200 }}>
-          <MenuItem value="ALL">All statuses</MenuItem>
-          <MenuItem value="NOT_STARTED">Not started</MenuItem>
-          <MenuItem value="DRAFT">Draft</MenuItem>
-          <MenuItem value="SUBMITTED">Submitted</MenuItem>
-          <MenuItem value="CORRECTION_REQUESTED">Correction requested</MenuItem>
-          <MenuItem value="APPROVED">Approved</MenuItem>
-          <MenuItem value="AUTHORIZED">Authorized</MenuItem>
-        </TextField>
-      </Stack>
-
-      <TextField select size="small" label="Patient / order / test" value={orderItemId} onChange={(e) => {
-        const row = worklistRows.find((x: any) => x.order_item_id === e.target.value)
-        setOrderItemId(e.target.value)
-        setSampleId(row?.sample_id || '')
-        setParameterEdits({})
-        setError('')
-        setNotice('')
-      }}>
-        {filteredWorklist.map((row: any) => <MenuItem key={row.order_item_id} value={row.order_item_id}>
-          {row.patient_number} · {row.patient_name} · {row.order_number} · {row.test_name} ({row.result_status})
-        </MenuItem>)}
-      </TextField>
-
-      {selected && <Stack direction="row" gap={1.5} flexWrap="wrap" alignItems="center">
-        <Typography variant="body2" color="text.secondary">Sample: <strong>{selected.barcode || 'Not generated'}</strong> ({selected.specimen_type || '-'})</Typography>
-        <StatusChip value={selected.sample_status || 'NO_SAMPLE'} />
-        <Typography variant="body2" color="text.secondary">Result:</Typography>
-        <StatusChip value={selected.result_status} />
-      </Stack>}
-
-      {selected && !sampleReady && <Alert severity="warning">
-        Sample status is <strong>{selected.sample_status || 'NOT CREATED'}</strong>. You can save a draft, but the sample must be marked <strong>RECEIVED</strong> before submitting for review.
-      </Alert>}
-      {isAuthorized && <Alert severity="success">This result is authorized and locked. Proceed to Laboratory reports to generate or print the report.</Alert>}
-
-      {items.isLoading && orderItemId ? <Skeleton height={150} /> : ((items.data || []).length > 0 && <Box sx={{ overflowX: 'auto' }}><Table size="small" className="enterprise-table"><TableHead><TableRow>
-        <TableCell>Parameter</TableCell>
-        <TableCell>Result value</TableCell>
-        <TableCell>Unit</TableCell>
-        <TableCell>Reference range</TableCell>
-        <TableCell>Flag</TableCell>
-        <TableCell>Remark</TableCell>
-      </TableRow></TableHead><TableBody>{parameters.map((current: any) => {
-        const range = current.textual_range || ([current.low_value, current.high_value].filter((v: any) => v !== null && v !== undefined).join(' - ') || 'Not configured')
-        const flagColor = current.flag === 'HIGH' || current.flag === 'ABNORMAL' ? 'error' : current.flag === 'LOW' ? 'warning' : current.flag === 'NORMAL' ? 'success' : 'default'
-        return <TableRow key={current.id}>
-          <TableCell><Typography variant="body2" fontWeight={700}>{current.name}</Typography></TableCell>
-          <TableCell><Stack direction={{ xs: 'column', md: 'row' }} gap={0.75}>
-            <TextField size="small" type="number" label="Numeric" disabled={isAuthorized} value={current.numericValue} onChange={(e) => updateNumeric(current, e.target.value)} sx={{ width: 120 }} />
-            <TextField size="small" label="Text / qualitative" disabled={isAuthorized} value={current.textualValue} onChange={(e) => updateTextual(current, e.target.value)} sx={{ minWidth: 140 }} />
-          </Stack></TableCell>
-          <TableCell>{current.unit || '-'}</TableCell>
-          <TableCell>{range}</TableCell>
-          <TableCell><Stack direction="row" gap={0.75} alignItems="center">
-            <TextField select size="small" disabled={isAuthorized} value={current.flag} onChange={(e) => setField(current.id, 'flag', e.target.value)} sx={{ minWidth: 110 }}>
-              <MenuItem value="">Auto / None</MenuItem>
-              <MenuItem value="LOW">Low</MenuItem>
-              <MenuItem value="NORMAL">Normal</MenuItem>
-              <MenuItem value="HIGH">High</MenuItem>
-              <MenuItem value="ABNORMAL">Abnormal</MenuItem>
-            </TextField>
-            {current.flag && <Chip size="small" label={current.flag} color={flagColor as any} />}
-          </Stack></TableCell>
-          <TableCell><TextField size="small" disabled={isAuthorized} value={current.remark} onChange={(e) => setField(current.id, 'remark', e.target.value)} placeholder="Optional note" /></TableCell>
-        </TableRow>
-      })}</TableBody></Table></Box>)}
-
-      <TextField size="small" label="Professional comment" multiline minRows={2} disabled={isAuthorized} value={comment} onChange={(e) => setComment(e.target.value)} placeholder="Observations or clinical interpretation printed on the report" />
-
-      <Stack direction="row" gap={1} flexWrap="wrap">
-        <Button variant="outlined" disabled={!orderItemId || !sampleId || isAuthorized || save.isPending} onClick={() => save.mutate('DRAFT')}>Save draft</Button>
-        <Button variant="contained" disabled={!orderItemId || !sampleId || !sampleReady || isAuthorized || save.isPending} onClick={() => save.mutate('SUBMITTED')}>Submit for review</Button>
-        {selected?.result_status === 'SUBMITTED' && <>
-          <Button variant="contained" color="success" disabled={!selectedResult || review.isPending} onClick={() => review.mutate({ id: selectedResult, resultStatus: 'APPROVED' })}>Approve result</Button>
-          <Button variant="outlined" color="error" disabled={!selectedResult || review.isPending} onClick={() => review.mutate({ id: selectedResult, resultStatus: 'CORRECTION_REQUESTED' })}>Request correction</Button>
-        </>}
-        {selected?.result_status === 'APPROVED' && <Button variant="contained" color="success" startIcon={<ShieldCheck size={17} />} disabled={!selectedResult || authorize.isPending} onClick={() => authorize.mutate(selectedResult)}>Authorize result</Button>}
-      </Stack>
-    </Stack></CardContent></Card>
-  </Box>
+  return <ResultEntryWorkspace />
 }
 function SampleTrackingPage() {
   const samples=useQuery({queryKey:['samples'],queryFn:async()=> (await api.get('/samples')).data})
@@ -780,7 +545,7 @@ function SampleTrackingPage() {
 }
 
 function LaboratoryReportsPage() {
-  return <ReportsPage />
+  return <ReportsPage mode="reports" />
 }
 
 function OutstandingPaymentsPage() {
@@ -839,74 +604,7 @@ function RolesPage() {
 }
 
 function ReportDesignerPage() {
-  const templates=useQuery({queryKey:['report-templates'],queryFn:async()=> (await api.get('/administration/report-templates')).data})
-  const [templateId,setTemplateId]=useState('')
-  const [name,setName]=useState('Standard diagnostic report')
-  const [department,setDepartment]=useState('General')
-  const [isDefault,setIsDefault]=useState(true)
-  const [fontFamily,setFontFamily]=useState('Helvetica')
-  const [fontSize,setFontSize]=useState('9')
-  const [accentColor,setAccentColor]=useState('#167b75')
-  const [tableHeaderColor,setTableHeaderColor]=useState('#304a5e')
-  const [marginTopMm,setMarginTopMm]=useState('12.7')
-  const [marginRightMm,setMarginRightMm]=useState('12.7')
-  const [marginBottomMm,setMarginBottomMm]=useState('12.7')
-  const [marginLeftMm,setMarginLeftMm]=useState('12.7')
-  const [patientColumns,setPatientColumns]=useState('4')
-  const [headerText,setHeaderText]=useState('')
-  const [footerText,setFooterText]=useState('')
-  const [signatureAlignment,setSignatureAlignment]=useState('RIGHT')
-  const [selectedElement,setSelectedElement]=useState('Laboratory information')
-  const [notice,setNotice]=useState('')
-  const [error,setError]=useState('')
-  const logo=useQuery({queryKey:['report-logo'],queryFn:async()=>{const {data}=await api.get('/administration/report-logo',{responseType:'blob'});return URL.createObjectURL(data)},retry:false})
-  const logoPreview=logo.data||''
-  useEffect(()=>()=>{if(logo.data)URL.revokeObjectURL(logo.data)},[logo.data])
-  const style={fontFamily,fontSize:Number(fontSize),accentColor,tableHeaderColor,marginTopMm:Number(marginTopMm),marginRightMm:Number(marginRightMm),marginBottomMm:Number(marginBottomMm),marginLeftMm:Number(marginLeftMm),patientColumns:Number(patientColumns),headerText,footerText,signatureAlignment}
-  const save=useMutation({
-    mutationFn:async()=> {
-      const request={name,department,isDefault,configuration:{pageSize:'A4',style}}
-      return templateId
-        ? (await api.put(`/administration/report-templates/${templateId}`,request)).data
-        : (await api.post('/administration/report-templates',request)).data
-    },
-    onSuccess:async()=>{setNotice('Report template saved to PostgreSQL.');setError('');await templates.refetch()},
-    onError:(reason:unknown)=>setError((reason as {response?:{data?:{message?:string}}}).response?.data?.message||'Unable to save report template')
-  })
-  const uploadLogo=useMutation({mutationFn:async(file:File)=>{const body=new FormData();body.append('file',file);return (await api.post('/administration/report-logo',body)).data},onSuccess:()=>{queryClient.invalidateQueries({queryKey:['report-logo']});setNotice('Laboratory logo uploaded to local application storage.')}})
-  const queryClient=useQueryClient()
-  const rows=(templates.data||[]) as any[]
-  function chooseTemplate(id:string){
-    setTemplateId(id)
-    const row=rows.find((item:any)=>item.id===id)
-    if(!row)return
-    setName(row.name);setDepartment(row.department||'');setIsDefault(Boolean(row.is_default))
-    let configuration=row.template_json
-    if(typeof configuration==='string'){try{configuration=JSON.parse(configuration)}catch{configuration={}}}
-    const saved=configuration?.style||{}
-    setFontFamily(saved.fontFamily||'Helvetica');setFontSize(String(saved.fontSize??9))
-    setAccentColor(saved.accentColor||'#167b75');setTableHeaderColor(saved.tableHeaderColor||'#304a5e')
-    setMarginTopMm(String(saved.marginTopMm??12.7));setMarginRightMm(String(saved.marginRightMm??12.7))
-    setMarginBottomMm(String(saved.marginBottomMm??12.7));setMarginLeftMm(String(saved.marginLeftMm??12.7))
-    setPatientColumns(String(saved.patientColumns??4));setHeaderText(saved.headerText||'');setFooterText(saved.footerText||'')
-    setSignatureAlignment(saved.signatureAlignment||'RIGHT')
-  }
-  function newTemplate(){
-    setTemplateId('');setName('New diagnostic report');setDepartment('General');setIsDefault(false)
-    setFontFamily('Helvetica');setFontSize('9');setAccentColor('#167b75');setTableHeaderColor('#304a5e')
-    setMarginTopMm('12.7');setMarginRightMm('12.7');setMarginBottomMm('12.7');setMarginLeftMm('12.7')
-    setPatientColumns('4');setHeaderText('');setFooterText('');setSignatureAlignment('RIGHT')
-  }
-  const previewSignatureAlignment: 'left'|'center'|'right' = signatureAlignment==='LEFT'?'left':signatureAlignment==='CENTER'?'center':'right'
-  return <Box><PageHeader title="Report template designer" subtitle="Visual A4 laboratory report configuration"/>
-    {notice&&<Alert severity="success" sx={{mb:2}}>{notice}</Alert>}{error&&<Alert severity="error" sx={{mb:2}}>{error}</Alert>}
-    <Box className="designer-layout">
-      <Card variant="outlined" className="designer-panel"><CardContent><Typography fontWeight={800} mb={2}>Report elements</Typography>{['Laboratory logo','Laboratory information','Patient details','Doctor details','Sample details','Test result table','Clinical remarks','Authorized signature','Verification metadata','Header','Footer'].map(element=><Button key={element} size="small" fullWidth variant={selectedElement===element?'contained':'text'} onClick={()=>setSelectedElement(element)} sx={{justifyContent:'flex-start',mb:0.5}}>{element}</Button>)}<Divider sx={{my:2}}/><Button component="label" variant="outlined" size="small" fullWidth>Upload PNG/JPEG logo<input hidden type="file" accept="image/png,image/jpeg" onChange={e=>{const file=e.target.files?.[0];if(file)uploadLogo.mutate(file)}}/></Button>{uploadLogo.isPending&&<Typography variant="caption">Uploading...</Typography>}</CardContent></Card>
-      <Card variant="outlined" className="designer-panel"><CardContent><Stack direction="row" justifyContent="space-between" alignItems="center" mb={2}><Typography fontWeight={800}>A4 preview</Typography><Button size="small" startIcon={<Printer size={15}/>} onClick={()=>window.print()}>Print preview</Button></Stack><Box className="report-canvas" style={{fontFamily,fontSize:`${fontSize}px`,paddingTop:`${marginTopMm}mm`,paddingRight:`${marginRightMm}mm`,paddingBottom:`${marginBottomMm}mm`,paddingLeft:`${marginLeftMm}mm`}}>{logoPreview&&<Box component="img" src={logoPreview} alt="Laboratory logo" sx={{maxWidth:100,maxHeight:48,objectFit:'contain',display:'block',mx:'auto',mb:1}}/>}<Typography variant="h6" fontWeight={850} textAlign="center">LABORATORY NAME</Typography><Typography variant="caption" display="block" textAlign="center">{headerText||'Address · Phone · Registration'}</Typography><Divider sx={{my:2,borderColor:accentColor,borderBottomWidth:2}}/><Typography variant="subtitle2" fontWeight={800}>PATIENT DETAILS</Typography><Box sx={{height:46,border:'1px solid #dde5ed',mt:1,display:'grid',gridTemplateColumns:`repeat(${patientColumns},1fr)`}}>{Array.from({length:Number(patientColumns)}).map((_,index)=><Box key={index} sx={{borderRight:'1px solid #dde5ed',p:0.5}}><Typography variant="caption">Patient field</Typography></Box>)}</Box><Typography variant="subtitle2" fontWeight={800} mt={2}>TEST RESULTS</Typography><Box sx={{height:180,border:'1px solid #dde5ed',mt:1}}><Box sx={{height:28,bgcolor:tableHeaderColor}}/></Box><Typography variant="caption" display="block" textAlign={previewSignatureAlignment} mt={4}>Authorized signatory</Typography><Typography variant="caption" display="block" textAlign="center" mt={2}>{footerText||'Report footer'}</Typography></Box></CardContent></Card>
-      <Card variant="outlined" className="designer-panel"><CardContent><Stack spacing={1.5}><Typography fontWeight={800}>Template properties · {selectedElement}</Typography><TextField select size="small" label="Existing templates" value={templateId} onChange={e=>chooseTemplate(e.target.value)}><MenuItem value="">New template</MenuItem>{rows.map((row:any)=><MenuItem key={row.id} value={row.id}>{row.name}{row.is_default?' (default)':''}</MenuItem>)}</TextField><Button size="small" onClick={newTemplate}>Create another template</Button><TextField size="small" label="Template name" value={name} onChange={e=>setName(e.target.value)}/><TextField size="small" label="Department" value={department} onChange={e=>setDepartment(e.target.value)}/><TextField select size="small" label="Font family" value={fontFamily} onChange={e=>setFontFamily(e.target.value)}><MenuItem value="Helvetica">Helvetica</MenuItem><MenuItem value="Times">Times</MenuItem><MenuItem value="Courier">Courier</MenuItem></TextField><TextField size="small" type="number" label="Font size" value={fontSize} onChange={e=>setFontSize(e.target.value)} inputProps={{min:7,max:14}}/><Stack direction="row" gap={1}><TextField size="small" type="color" label="Accent colour" value={accentColor} onChange={e=>setAccentColor(e.target.value)}/><TextField size="small" type="color" label="Table header" value={tableHeaderColor} onChange={e=>setTableHeaderColor(e.target.value)}/></Stack><Typography variant="caption" fontWeight={700}>Page margins (mm)</Typography><Stack direction="row" gap={1}>{[['Top',marginTopMm,setMarginTopMm],['Right',marginRightMm,setMarginRightMm],['Bottom',marginBottomMm,setMarginBottomMm],['Left',marginLeftMm,setMarginLeftMm]].map(([label,value,setter]:any)=><TextField key={label} size="small" type="number" label={label} value={value} onChange={e=>setter(e.target.value)} inputProps={{min:5,max:32}}/>)}</Stack><TextField select size="small" label="Patient detail columns" value={patientColumns} onChange={e=>setPatientColumns(e.target.value)}><MenuItem value="2">Two columns</MenuItem><MenuItem value="4">Four columns</MenuItem></TextField><TextField size="small" label="Report header text" value={headerText} onChange={e=>setHeaderText(e.target.value)}/><TextField size="small" label="Report footer text" multiline minRows={2} value={footerText} onChange={e=>setFooterText(e.target.value)}/><TextField select size="small" label="Signature alignment" value={signatureAlignment} onChange={e=>setSignatureAlignment(e.target.value)}><MenuItem value="LEFT">Left</MenuItem><MenuItem value="CENTER">Center</MenuItem><MenuItem value="RIGHT">Right</MenuItem></TextField><FormControlLabel control={<Switch checked={isDefault} onChange={e=>setIsDefault(e.target.checked)}/>} label="Default template"/><Button variant="contained" disabled={!name.trim()||save.isPending} onClick={()=>save.mutate()}>{save.isPending?'Saving...':templateId?'Save template version':'Save template'}</Button></Stack></CardContent></Card>
-    </Box>
-    {rows.length>0&&<Card variant="outlined" className="panel-card mt-16"><CardContent><Typography fontWeight={800} mb={1}>Saved templates</Typography><Table size="small" className="enterprise-table"><TableHead><TableRow><TableCell>Name</TableCell><TableCell>Department</TableCell><TableCell>Version</TableCell><TableCell>Status</TableCell></TableRow></TableHead><TableBody>{rows.map((row:any)=><TableRow key={row.id} onClick={()=>chooseTemplate(row.id)} hover sx={{cursor:'pointer'}}><TableCell>{row.name}</TableCell><TableCell>{row.department||'-'}</TableCell><TableCell>{row.version_number}</TableCell><TableCell><StatusChip value={row.is_default?'DEFAULT':'SAVED'}/></TableCell></TableRow>)}</TableBody></Table></CardContent></Card>}
-  </Box>
+  return <ReportThemeDesigner />
 }
 
 function InvoiceTemplatePage() {
@@ -939,10 +637,55 @@ function DeliveryHistoryPage() {
   ]} columns={[{key:'recipient',label:'Recipient'},{key:'channel',label:'Channel'},{key:'template',label:'Template'},{key:'status',label:'Status',format:v=><StatusChip value={v}/>},{key:'created_at',label:'Queued',format:v=>v?new Date(String(v)).toLocaleString('en-IN'):'-'}]} />
 }
 
-function ReportsPage() {
+function ReportsPage({ mode = 'authorization' }: { mode?: 'authorization' | 'reports' }) {
+  const themeTemplates = useQuery({
+    queryKey: ['report-templates'],
+    queryFn: async () => (await api.get('/administration/report-templates')).data as Array<{ is_default?: boolean; theme_key?: string; template_json?: unknown }>,
+  })
+  const defaultThemeRow = (themeTemplates.data || []).find(t => t.is_default) || (themeTemplates.data || [])[0]
+  const parsedThemeStyle = (() => {
+    let raw: unknown = defaultThemeRow?.template_json
+    if (raw && typeof raw === 'object' && 'value' in (raw as Record<string, unknown>) && typeof (raw as Record<string, unknown>).value === 'string') {
+      raw = (raw as Record<string, unknown>).value
+    }
+    if (typeof raw === 'string') {
+      try { raw = JSON.parse(raw) } catch { raw = {} }
+    }
+    return ((raw as { style?: { accentColor?: string; tableHeaderColor?: string; themeKey?: string } } | null)?.style) || {}
+  })()
+  const previewIsMinimal = (defaultThemeRow?.theme_key || parsedThemeStyle.themeKey) === 'minimal_monochrome'
+  const previewAccent = previewIsMinimal ? '#111827' : (parsedThemeStyle.accentColor || '#167B75')
+  const previewTableHeader = previewIsMinimal ? '#1F2937' : (parsedThemeStyle.tableHeaderColor || '#304A5E')
   const queryClient = useQueryClient()
   const reports = useQuery({ queryKey: ['reports-list'], queryFn: async () => (await api.get('/reports')).data })
   const [orderId, setOrderId] = useState('')
+  const [inlinePdfUrl, setInlinePdfUrl] = useState<string | null>(null)
+  const [inlinePdfLoading, setInlinePdfLoading] = useState(false)
+  const [inlinePdfError, setInlinePdfError] = useState<string | null>(null)
+  useEffect(() => {
+    if (!orderId) { setInlinePdfUrl(null); setInlinePdfError(null); return }
+    let active = true
+    let objectUrl: string | null = null
+    setInlinePdfLoading(true)
+    setInlinePdfError(null)
+    api.get(`/reports/${orderId}/preview-pdf`, { responseType: 'blob' })
+      .then(res => {
+        if (!active) return
+        objectUrl = URL.createObjectURL(new Blob([res.data], { type: 'application/pdf' }))
+        setInlinePdfUrl(objectUrl)
+      })
+      .catch(err => {
+        if (active) {
+          setInlinePdfUrl(null)
+          setInlinePdfError(err?.response?.data?.message || err?.message || 'Failed to load PDF preview')
+        }
+      })
+      .finally(() => { if (active) setInlinePdfLoading(false) })
+    return () => {
+      active = false
+      if (objectUrl) URL.revokeObjectURL(objectUrl)
+    }
+  }, [orderId, defaultThemeRow?.theme_key])
   const [search, setSearch] = useState('')
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
@@ -998,6 +741,25 @@ function ReportsPage() {
     },
   })
 
+  const regeneratePdf = useMutation({
+    mutationFn: async () => (await api.post(`/reports/${orderId}/generate?refresh=true`, null, { responseType: 'blob' })).data,
+    onSuccess: (blob: any) => {
+      const url = URL.createObjectURL(new Blob([blob], { type: 'application/pdf' }))
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `report-${orderId}.pdf`
+      a.click()
+      URL.revokeObjectURL(url)
+      setError('')
+      setMessage('PDF regenerated with the active template and downloaded.')
+      queryClient.invalidateQueries({ queryKey: ['reports-list'] })
+      queryClient.invalidateQueries({ queryKey: ['report-summary', orderId] })
+    },
+    onError: (reason: unknown) => {
+      setMessage('')
+      setError(errMsg(reason, 'Unable to regenerate PDF. Record report authorization first.'))
+    },
+  })
   const downloadPdf = useMutation({
     mutationFn: async () => (await api.post(`/reports/${orderId}/generate`, null, { responseType: 'blob' })).data,
     onSuccess: (blob: any) => {
@@ -1057,7 +819,7 @@ function ReportsPage() {
 
   return <Box>
     <Box className="no-print">
-      <PageHeader title="Laboratory reports" subtitle="Authorization, printable A4 preview and PDF download" />
+      <PageHeader title={mode === 'authorization' ? 'Report authorization' : 'Laboratory reports'} subtitle={mode === 'authorization' ? 'Review test orders and record final authorization' : 'Authorized A4 report preview, PDF download and printing'} />
       {error && <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>}
       {message && <Alert severity="success" sx={{ mb: 2 }}>{message}</Alert>}
 
@@ -1102,14 +864,31 @@ function ReportsPage() {
           <Button variant="outlined" disabled={!orderId || !isReportAuthorized || downloadPdf.isPending} onClick={() => downloadPdf.mutate()} startIcon={<ClipboardCheck size={17} />}>
             Download PDF
           </Button>
+          <Button variant="outlined" disabled={!orderId || !isReportAuthorized || regeneratePdf.isPending} onClick={() => regeneratePdf.mutate()}>
+            {regeneratePdf.isPending ? 'Regenerating...' : 'Regenerate PDF'}
+          </Button>
           <Button variant="outlined" disabled={!orderId || !orderMeta} onClick={() => window.print()} startIcon={<Printer size={17} />}>
             Print report
           </Button>
         </Stack>
+        {orderId && (
+          <Box sx={{ mt: 2 }}>
+            {inlinePdfLoading && <Typography variant="body2" color="text.secondary">Loading A4 PDF preview...</Typography>}
+            {inlinePdfError && <Alert severity="error">{inlinePdfError}</Alert>}
+            {inlinePdfUrl && (
+              <Box
+                component="iframe"
+                title="Live A4 Report PDF Preview"
+                src={inlinePdfUrl}
+                sx={{ width: '100%', height: 860, border: '1px solid #dde5ed', borderRadius: 1, bgcolor: '#fff' }}
+              />
+            )}
+          </Box>
+        )}
       </Stack></CardContent></Card>
     </Box>
 
-    {orderId && (summary.isLoading ? <Skeleton height={340} /> : orderMeta && <Box className="print-sheet">
+    {orderId && (summary.isLoading ? <Skeleton height={340} /> : orderMeta && <Box className="print-sheet" sx={!inlinePdfError ? { display: 'none', '@media print': { display: 'block' } } : undefined}>
       <Box sx={{ textAlign: 'center', mb: 2 }}>
         <Typography variant="h5" fontWeight={900} letterSpacing={0.4}>{orderMeta.report_header || orderMeta.laboratory_name || 'Diagnostic Laboratory'}</Typography>
         <Typography variant="caption" color="text.secondary" display="block">
@@ -1117,7 +896,7 @@ function ReportsPage() {
         </Typography>
       </Box>
 
-      <Box sx={{ bgcolor: '#167B75', color: '#fff', py: 1, px: 2, textAlign: 'center', fontWeight: 800, letterSpacing: 1, mb: 2 }}>
+      <Box sx={{ bgcolor: previewAccent, color: '#fff', py: 1, px: 2, textAlign: 'center', fontWeight: 800, letterSpacing: 1, mb: 2 }}>
         DIAGNOSTIC REPORT {!isReportAuthorized ? '(DRAFT PREVIEW — NOT AUTHORIZED)' : ''}
       </Box>
 
@@ -1132,29 +911,43 @@ function ReportsPage() {
         <Box><Typography variant="caption" color="text.secondary">Collected / Received</Typography><Typography variant="body2">{formatDate(orderMeta.collected_at)} / {formatDate(orderMeta.received_at)}</Typography></Box>
       </Box>
 
-      <Table size="small" className="print-results-table">
-        <TableHead><TableRow>
-          <TableCell>Test / Parameter</TableCell>
-          <TableCell>Result</TableCell>
-          <TableCell>Unit</TableCell>
-          <TableCell>Reference range</TableCell>
-          <TableCell align="center">Flag</TableCell>
-          <TableCell>Remark</TableCell>
-        </TableRow></TableHead>
-        <TableBody>{reportParams.map((p: any, idx: number) => {
-          const val = p.numeric_value !== null && p.numeric_value !== undefined ? String(p.numeric_value) : (p.textual_value || '-')
-          const flag = String(p.flag || '-').toUpperCase()
-          const flagClass = flag === 'HIGH' || flag === 'ABNORMAL' || flag === 'CRITICAL' ? 'print-flag-high' : flag === 'LOW' ? 'print-flag-low' : flag === 'NORMAL' ? 'print-flag-normal' : ''
-          return <TableRow key={`${p.test_name}-${p.parameter_name}-${idx}`}>
-            <TableCell><Typography variant="caption" color="text.secondary" display="block">{p.test_name}</Typography><Typography variant="body2" fontWeight={700}>{p.parameter_name}</Typography></TableCell>
-            <TableCell><span className={flagClass} style={{ fontWeight: 700 }}>{val}</span></TableCell>
-            <TableCell>{p.unit || '-'}</TableCell>
-            <TableCell>{formatRange(p)}</TableCell>
-            <TableCell align="center"><span className={flagClass}>{flag}</span></TableCell>
-            <TableCell>{p.remark || '-'}</TableCell>
-          </TableRow>
-        })}</TableBody>
-      </Table>
+      {Object.entries<any[]>(
+        reportParams.reduce((acc: Record<string, any[]>, p: any) => {
+          const key = p.test_name || 'Diagnostic Panel'
+          if (!acc[key]) acc[key] = []
+          acc[key].push(p)
+          return acc
+        }, {})
+      ).map(([testName, params]) => (
+        <Box key={testName} sx={{ mb: 2 }}>
+          <Box sx={{ bgcolor: previewAccent, color: '#fff', px: 1.5, py: 0.6, fontWeight: 800, fontSize: '0.78rem', letterSpacing: 0.5, textTransform: 'uppercase' }}>
+            {testName}
+          </Box>
+          <Table size="small" className="print-results-table">
+            <TableHead><TableRow sx={{ '& th': { backgroundColor: `${previewTableHeader} !important`, color: '#fff !important' } }}>
+              <TableCell>Investigation (Parameter)</TableCell>
+              <TableCell>Result</TableCell>
+              <TableCell>Unit</TableCell>
+              <TableCell>Reference range</TableCell>
+              <TableCell align="center">Flag</TableCell>
+              <TableCell>Remark</TableCell>
+            </TableRow></TableHead>
+            <TableBody>{params.map((p: any, idx: number) => {
+              const val = p.numeric_value !== null && p.numeric_value !== undefined ? String(p.numeric_value) : (p.textual_value || '-')
+              const flag = String(p.flag || '-').toUpperCase()
+              const flagClass = flag === 'HIGH' || flag === 'ABNORMAL' || flag === 'CRITICAL' ? 'print-flag-high' : flag === 'LOW' ? 'print-flag-low' : flag === 'NORMAL' ? 'print-flag-normal' : ''
+              return <TableRow key={`${testName}-${p.parameter_name}-${idx}`}>
+                <TableCell><Typography variant="body2" fontWeight={700}>{p.parameter_name}</Typography></TableCell>
+                <TableCell><span className={flagClass} style={{ fontWeight: 700 }}>{val}</span></TableCell>
+                <TableCell>{p.unit || '-'}</TableCell>
+                <TableCell>{formatRange(p)}</TableCell>
+                <TableCell align="center"><span className={flagClass}>{flag}</span></TableCell>
+                <TableCell>{p.remark || '-'}</TableCell>
+              </TableRow>
+            })}</TableBody>
+          </Table>
+        </Box>
+      ))}
 
       {reportRemarks.length > 0 && <Box sx={{ mt: 2, p: 1.5, bgcolor: '#f7fafc', border: '1px solid #dde5ed', borderRadius: 1 }}>
         <Typography variant="caption" fontWeight={800} display="block" mb={0.5}>CLINICAL REMARKS</Typography>
@@ -1293,16 +1086,7 @@ function BackupPage() {
 }
 
 function SubscriptionPage() {
-  const subscriptions=useQuery({queryKey:['subscriptions'],queryFn:async()=> (await api.get('/subscriptions')).data})
-  const plans=useQuery({queryKey:['subscription-plans'],queryFn:async()=> (await api.get('/subscriptions/plans')).data})
-  const rows=(subscriptions.data||[]) as any[]
-  const planRows=(plans.data||[]) as any[]
-  return <Box><PageHeader title="Subscription" subtitle="Licensing and laboratory subscription status"/>
-    <Box className="dashboard-grid mb-16">
-      <Card variant="outlined" className="panel-card"><CardContent><Typography fontWeight={800}>Current subscription</Typography>{rows.length===0?<Typography variant="body2" color="text.secondary" mt={2}>No active subscription is configured for this laboratory.</Typography>:rows.map(r=><Box key={r.id} mt={2}><StatusChip value={r.status}/><Typography variant="h6" fontWeight={800} mt={1}>{r.plan_name}</Typography><Typography variant="caption" color="text.secondary">{r.billing_cycle} · {r.ends_at?`Ends ${new Date(r.ends_at).toLocaleDateString('en-IN')}`:'No end date'}</Typography></Box>)}</CardContent></Card>
-      <Card variant="outlined" className="panel-card"><CardContent><Typography fontWeight={800}>Available plans</Typography>{planRows.length===0?<Typography variant="body2" color="text.secondary" mt={2}>No subscription plans are available.</Typography>:planRows.map(p=><Stack key={p.id} direction="row" justifyContent="space-between" py={1.1}><Typography variant="body2" fontWeight={750}>{p.name}</Typography><Typography variant="body2">{money(p.monthly_price)} / month</Typography></Stack>)}</CardContent></Card>
-    </Box>
-  </Box>
+  return <SubscriptionWorkspace />
 }
 
 function NotificationsPage() {
