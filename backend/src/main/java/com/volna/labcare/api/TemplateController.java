@@ -273,14 +273,14 @@ public class TemplateController {
                 style.put("fontSize", 9.5);
                 style.put("accentColor", "#1E3A5F");
                 style.put("tableHeaderColor", "#2C3E50");
-                style.put("patientColumns", 4);
+                style.put("patientColumns", 2);
             }
             case "minimal_monochrome" -> {
                 style.put("fontFamily", "Helvetica");
                 style.put("fontSize", 9.0);
                 style.put("accentColor", "#111827");
                 style.put("tableHeaderColor", "#1F2937");
-                style.put("patientColumns", 4);
+                style.put("patientColumns", 2);
             }
             case "diagnostic_blue" -> {
                 style.put("fontFamily", "Helvetica");

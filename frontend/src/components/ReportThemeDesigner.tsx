@@ -584,10 +584,10 @@ export function ReportThemeDesigner() {
 
               <Box
                 sx={{
-                  bgcolor: isMinimal ? '#fff' : accentColor,
-                  color: isMinimal ? '#111827' : '#fff',
-                  borderTop: isMinimal ? '1.5px solid #111827' : 'none',
-                  borderBottom: isMinimal ? '1.5px solid #111827' : 'none',
+                  bgcolor: accentColor,
+                  color: '#fff',
+                  borderTop: 'none',
+                  borderBottom: 'none',
                   py: 0.75,
                   px: 1.5,
                   textAlign: 'center',
@@ -618,8 +618,8 @@ export function ReportThemeDesigner() {
 
               <Box
                 sx={{
-                  bgcolor: isMinimal ? '#fff' : accentColor,
-                  color: isMinimal ? '#111827' : '#fff',
+                  bgcolor: accentColor,
+                  color: '#fff',
                   borderBottom: isMinimal ? '1px solid #111827' : 'none',
                   px: 1,
                   py: 0.5,
@@ -636,7 +636,7 @@ export function ReportThemeDesigner() {
                     display: 'grid',
                     gridTemplateColumns: showRemarkColumn ? '2fr 1fr 0.8fr 1.3fr 0.7fr 1fr' : '2.2fr 1fr 0.9fr 1.4fr 0.8fr',
                     bgcolor: isMinimal ? '#f8fafc' : tableHeaderColor,
-                    color: isMinimal ? '#111827' : '#fff',
+                    color: '#fff',
                     px: 1,
                     py: 0.5,
                     fontWeight: 700,

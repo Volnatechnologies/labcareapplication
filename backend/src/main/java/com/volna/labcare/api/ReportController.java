@@ -541,6 +541,7 @@ public class ReportController {
 
         // 3. Patient & Sample Metadata Card
         Color borderColor = new Color(203, 213, 225);
+        if ("classic_clinical".equals(themeKey) || "minimal_monochrome".equals(themeKey)) { patientColumns = 2; }
         PdfPTable patientTable = new PdfPTable(patientColumns);
         patientTable.setWidthPercentage(100);
         patientTable.setSpacingBefore(8);
